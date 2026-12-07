@@ -3062,7 +3062,7 @@ function ensureDefaultSettings_() {
     ['SEND_COUNSELLOR_EMAIL', 'true', 'E-mail the program counsellor when a student registers / finishes the test'],
     ['SEND_STUDENT_EMAIL', 'true', 'Send a confirmation e-mail to the student'],
     ['DEFAULT_COUNSELLOR_EMAIL', '', 'Fallback e-mail when a program has no counsellor assigned (blank = script owner)'],
-    ['ERP_URL', '', 'Public URL of the ERP (used for the button in e-mails), e.g. https://erp.yourdomain.com/#/login'],
+    ['ERP_URL', 'https://disciplesindia.com/#/login', 'Public URL of the ERP (used for the button in e-mails), e.g. https://disciplesindia.com/#/login'],
     ['MAIL_SENDER_NAME', 'Disciples Corporate School', 'Display name used in outgoing e-mails'],
     ['MAIL_REPLY_TO', '', 'Reply-To address for student e-mails (blank = script owner)'],
     ['SLOT_START', '10:00', 'Counselling day start (24h)'],

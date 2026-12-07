@@ -28,7 +28,7 @@ export function BrandFooter({ compact = false }) {
           {/* Center: powered by */}
           <div className="order-last text-center md:order-none">
             <div className="text-[10px] tracking-widest text-slate-400 uppercase">Powered by</div>
-            <div className="text-sm font-extrabold tracking-wide text-amber-300">Digital Disciple</div>
+            <div className="text-sm font-extrabold tracking-wide text-amber-300">Digital Disciples</div>
           </div>
 
           {/* Right: Website link & clickable contact numbers */}
