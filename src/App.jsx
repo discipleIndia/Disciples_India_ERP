@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from './context/AuthContext';
@@ -8,22 +8,30 @@ import { ProtectedRoute } from './routes/ProtectedRoute';
 import { AppLayout } from './components/layout/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { StudentPortalPage } from './pages/StudentPortalPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { EnquiriesPage } from './pages/EnquiriesPage';
-import { CandidatesPage } from './pages/CandidatesPage';
-import { CandidateProfilePage } from './pages/CandidateProfilePage';
-import { AssessmentsPage } from './pages/AssessmentsPage';
-import { CounsellingPage } from './pages/CounsellingPage';
-import { FollowUpsPage } from './pages/FollowUpsPage';
-import { InterviewsPage } from './pages/InterviewsPage';
-import { OffersPage } from './pages/OffersPage';
-import { PaymentsPage } from './pages/PaymentsPage';
-import { JoiningPage } from './pages/JoiningPage';
-import { TrainingPage } from './pages/TrainingPage';
-import { BanksPage, EmployeesPage, ProgramsPage } from './pages/MasterPages';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { FormBuilderPage } from './pages/FormBuilderPage';
+
+const page = (loader, name) => lazy(() => loader().then((m) => ({ default: m[name] })));
+const DashboardPage = page(() => import('./pages/DashboardPage'), 'DashboardPage');
+const EnquiriesPage = page(() => import('./pages/EnquiriesPage'), 'EnquiriesPage');
+const CandidatesPage = page(() => import('./pages/CandidatesPage'), 'CandidatesPage');
+const CandidateProfilePage = page(() => import('./pages/CandidateProfilePage'), 'CandidateProfilePage');
+const AssessmentsPage = page(() => import('./pages/AssessmentsPage'), 'AssessmentsPage');
+const CounsellingPage = page(() => import('./pages/CounsellingPage'), 'CounsellingPage');
+const FollowUpsPage = page(() => import('./pages/FollowUpsPage'), 'FollowUpsPage');
+const InterviewsPage = page(() => import('./pages/InterviewsPage'), 'InterviewsPage');
+const OffersPage = page(() => import('./pages/OffersPage'), 'OffersPage');
+const PaymentsPage = page(() => import('./pages/PaymentsPage'), 'PaymentsPage');
+const JoiningPage = page(() => import('./pages/JoiningPage'), 'JoiningPage');
+const TrainingPage = page(() => import('./pages/TrainingPage'), 'TrainingPage');
+const ReportsPage = page(() => import('./pages/ReportsPage'), 'ReportsPage');
+const SettingsPage = page(() => import('./pages/SettingsPage'), 'SettingsPage');
+const FormBuilderPage = page(() => import('./pages/FormBuilderPage'), 'FormBuilderPage');
+const BanksPage = page(() => import('./pages/MasterPages'), 'BanksPage');
+const EmployeesPage = page(() => import('./pages/MasterPages'), 'EmployeesPage');
+const ProgramsPage = page(() => import('./pages/MasterPages'), 'ProgramsPage');
+
+const PageLoading = () => (
+  <div className="flex h-64 items-center justify-center text-sm text-slate-500">Loading…</div>
+);
 
 export default function App() {
   return (
@@ -32,6 +40,7 @@ export default function App() {
     <DashboardProvider>
       <Toaster position="top-center" toastOptions={{ duration: 3500, style: { fontSize: '14px', maxWidth: '420px' } }} />
       <HashRouter>
+        <Suspense fallback={<PageLoading />}>
         <Routes>
           <Route path="/" element={<StudentPortalPage />} />
           <Route path="/register" element={<StudentPortalPage />} />
@@ -65,6 +74,7 @@ export default function App() {
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </HashRouter>
     </DashboardProvider>
     </AuthProvider>

@@ -13,6 +13,7 @@ let currentSession = {
 };
 
 export function setApiSession({ user, previewMode }) {
+  readCache.clear();
   currentSession = {
     user: user || null,
     previewMode: Boolean(previewMode),
@@ -23,8 +24,47 @@ export function getApiSession() {
   return currentSession;
 }
 
+// Short-lived read cache + in-flight de-duplication: repeat visits to a page show data instantly instead of
+// waiting on Apps Script. Any write clears the whole cache, so users always see their own changes.
+const READ_TTL_MS = 30000;
+const NO_CACHE = /^(getSlotAvailability|getDocumentFile|getAssessmentAttempts|getPublishedAssessmentsForStudent|getQuestions)$/;
+const readCache = new Map();
+
+export function clearApiCache() {
+  readCache.clear();
+}
+
 export async function callApi(action, payload = {}, options = {}) {
   const actor = options.user || currentSession.user;
+
+  if (currentSession.previewMode) return callApiLive(action, payload, options, actor);
+
+  const cacheable = /^get/.test(action) && !NO_CACHE.test(action);
+  if (!cacheable) {
+    const result = await callApiLive(action, payload, options, actor);
+    if (!/^(healthCheck|checkDuplicate)/.test(action)) readCache.clear();
+    return result;
+  }
+
+  const key = `${actor?.EmployeeID || actor?.id || actor?.email || ''}|${action}|${JSON.stringify(payload)}`;
+  const hit = readCache.get(key);
+  if (hit && (hit.promise || Date.now() - hit.at < READ_TTL_MS)) return hit.promise || hit.data;
+
+  const promise = callApiLive(action, payload, options, actor).then(
+    (data) => {
+      readCache.set(key, { at: Date.now(), data });
+      return data;
+    },
+    (err) => {
+      readCache.delete(key);
+      throw err;
+    }
+  );
+  readCache.set(key, { promise });
+  return promise;
+}
+
+async function callApiLive(action, payload, options, actor) {
 
   if (currentSession.previewMode) {
     return handlePreviewRequest(action, payload, actor);
