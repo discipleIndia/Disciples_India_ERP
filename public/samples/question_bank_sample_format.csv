@@ -1,0 +1,4 @@
+QuestionType,Question,OptionA,OptionB,OptionC,OptionD,CorrectAnswer,Marks,Difficulty
+MCQ,"What does KYC stand for in banking?",Keep Your Credit,Know Your Customer,Key Yield Calculation,None of the above,Know Your Customer,5,Easy
+True/False,"CASA stands for Current Account and Savings Account.",True,False,,,True,5,Easy
+Short Answer,"Briefly explain why Anti-Money Laundering (AML) checks are important.",,,,,,5,Medium
