@@ -132,7 +132,7 @@ export function AssessmentsPage() {
       setAttempts(atts || []);
       if (!selectedAsmRef.current && asms?.length) setSelectedAsmId(asms[0].AssessmentID);
     } catch (err) {
-      setError(err.message || 'Failed to load assessments');
+      setError(err.message || 'Failed to load employability tests');
     } finally {
       setLoading(false);
     }
@@ -163,7 +163,7 @@ export function AssessmentsPage() {
   // Auto-submit exactly once when time runs out
   useEffect(() => {
     if (testState && !testState.result && testState.secondsLeft <= 0 && !submittingTestRef.current) {
-      toast('Time is up! Auto-submitting the assessment...', { icon: '⏰' });
+      toast('Time is up! Auto-submitting the test...', { icon: '⏰' });
       handleFinalSubmitTest(testState);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -173,7 +173,7 @@ export function AssessmentsPage() {
     e.preventDefault();
     try {
       const created = await assessmentService.create(newAsm);
-      toast.success('Assessment created');
+      toast.success('Employability test created');
       setNewAsm((p) => ({ ...p, Title: '' }));
       setSelectedAsmId(created.AssessmentID);
       loadAll({ silent: true });
@@ -185,7 +185,7 @@ export function AssessmentsPage() {
   const togglePublish = async (asm) => {
     try {
       await assessmentService.update({ AssessmentID: asm.AssessmentID, Published: !asm.Published });
-      toast.success(asm.Published ? 'Assessment unpublished' : 'Assessment published');
+      toast.success(asm.Published ? 'Employability test unpublished' : 'Employability test published');
       loadAll({ silent: true });
     } catch (err) {
       toast.error(err.message);
@@ -195,7 +195,7 @@ export function AssessmentsPage() {
   const handleAddQuestion = async (e) => {
     e.preventDefault();
     const asm = assessments.find((a) => a.AssessmentID === selectedAsmId);
-    if (!asm) return toast.error('Select an assessment first');
+    if (!asm) return toast.error('Select an employability test first');
     try {
       await assessmentService.saveQuestion({
         ...newQ,
@@ -226,7 +226,7 @@ export function AssessmentsPage() {
 
   const handleBulkCsv = async () => {
     const asm = assessments.find((a) => a.AssessmentID === selectedAsmId);
-    if (!asm) return toast.error('Select an assessment first');
+    if (!asm) return toast.error('Select an employability test first');
     const parsed = parseQuestionsCsv(csvText);
     setCsvErrors(parsed.errors);
     if (parsed.rows.length === 0) {
@@ -275,7 +275,7 @@ export function AssessmentsPage() {
       // ASM-07 & SEC-06: fetch questions with forCandidate=true so CorrectAnswer is withheld
       const qs = await assessmentService.getQuestions({ assessmentId: asm.AssessmentID, forCandidate: true });
       if (!qs.length) {
-        toast.error('This assessment has no active questions yet.');
+        toast.error('This employability test has no active questions yet.');
         return;
       }
       setTestState({
@@ -311,7 +311,7 @@ export function AssessmentsPage() {
         stateSnapshot.idempotencyKey
       );
       setTestState((prev) => (prev ? { ...prev, result: attempt } : prev));
-      toast.success('Assessment submitted & scored');
+      toast.success('Test submitted & scored');
       loadAll({ silent: true });
     } catch (err) {
       toast.error(err.message || 'Submission failed');
@@ -360,13 +360,13 @@ export function AssessmentsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Assessments & Question Bank"
-        subtitle="Program assessments, CSV question import, timed online test & manual short-answer evaluation"
+        title="Employability Test & Question Bank"
+        subtitle="Employability tests, CSV question import, timed online test & manual short-answer evaluation"
       />
 
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
         {[
-          { id: 'assessments', label: 'Assessments' },
+          { id: 'assessments', label: 'Employability Tests' },
           { id: 'questions', label: 'Question Bank & CSV' },
           { id: 'test', label: 'Candidate Test Runner' },
           { id: 'evaluate', label: `Attempts & Evaluation (${attempts.filter((a) => a.EvalStatus === 'Pending Evaluation').length} Pending)` },
@@ -393,7 +393,7 @@ export function AssessmentsPage() {
           {tab === 'assessments' && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
               {can('assessments', 'C') && (
-                <Card title="Create Assessment">
+                <Card title="Create Employability Test">
                   <form onSubmit={handleCreateAssessment} className="space-y-3 text-xs">
                     <div>
                       <label className="mb-1 block font-medium">Program *</label>
@@ -422,7 +422,7 @@ export function AssessmentsPage() {
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block font-medium">Assessment Title *</label>
+                      <label className="mb-1 block font-medium">Test Title *</label>
                       <input
                         type="text"
                         required
@@ -455,7 +455,7 @@ export function AssessmentsPage() {
                       </div>
                     </div>
                     <button type="submit" className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-navy-700 py-2 text-xs font-semibold text-white hover:bg-navy-800">
-                      <Plus className="h-4 w-4" /> Create Assessment
+                      <Plus className="h-4 w-4" /> Create Employability Test
                     </button>
                   </form>
                 </Card>
@@ -463,7 +463,7 @@ export function AssessmentsPage() {
 
               <div className={can('assessments', 'C') ? 'lg:col-span-2' : 'lg:col-span-3'}>
                 <Card
-                  title="Configured Assessments"
+                  title="Configured Employability Tests"
                   headerRight={
                     <div className="flex items-center gap-2 text-xs">
                       <select
@@ -532,7 +532,7 @@ export function AssessmentsPage() {
 
           {tab === 'questions' && (
             <div className="space-y-5">
-              <Card title="Select Assessment">
+              <Card title="Select Employability Test">
                 <select
                   value={selectedAsmId}
                   onChange={(e) => setSelectedAsmId(e.target.value)}
@@ -729,11 +729,11 @@ export function AssessmentsPage() {
             !testState ? (
               <Card title="No Active Test Session">
                 <p className="text-xs text-slate-600">
-                  Go to the <strong>Assessments</strong> tab, pick a candidate, and click <strong>Start Test</strong> to launch the timed online assessment screen.
+                  Go to the <strong>Employability Tests</strong> tab, pick a candidate, and click <strong>Start Test</strong> to launch the timed online test screen.
                 </p>
               </Card>
             ) : testState.result ? (
-              <Card title="Assessment Result Summary">
+              <Card title="Test Result Summary">
                 <div className="space-y-4">
                   <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
                     <CheckCircle2 className="h-8 w-8 text-emerald-600" />
@@ -922,7 +922,7 @@ export function AssessmentsPage() {
 
           {tab === 'evaluate' && (
             <div className="space-y-4">
-              <Card title="Assessment Attempts">
+              <Card title="Employability Test Attempts">
                 <div className="space-y-2.5">
                   {attempts.map((a) => (
                     <div key={a.AttemptID} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs">
@@ -994,7 +994,7 @@ export function AssessmentsPage() {
 
       <ConfirmModal
         open={confirmSubmit}
-        title="Submit Assessment"
+        title="Submit Test"
         message="Are you sure you want to submit your responses? Earlier attempts are preserved and this attempt will be scored."
         confirmLabel="Submit Now"
         variant="primary"

@@ -146,15 +146,26 @@ export function EmployabilityTest({ candidate, dashboardCode, customAssessment, 
   }, [phase]);
 
   const confirmSubmit = () => {
-    const unanswered = test.questions.filter((q) => {
+    // numbers (1-based) of the questions that really have no answer
+    const missing = [];
+    test.questions.forEach((q, i) => {
       const a = answers[q.QuestionID];
-      return a === undefined || a === null || String(a).trim() === '';
-    }).length;
-    const msg =
-      unanswered > 0
-        ? `You have ${unanswered} unanswered question(s). Submit the test anyway? You cannot change answers after submitting.`
-        : 'Submit your test now? You cannot change answers after submitting.';
-    if (window.confirm(msg)) finish({ test, answers });
+      if (a === undefined || a === null || String(a).trim() === '') missing.push(i + 1);
+    });
+    if (missing.length > 0) {
+      const list = missing.length > 6 ? `${missing.slice(0, 6).join(', ')} …` : missing.join(', ');
+      const one = missing.length === 1;
+      const goBack = window.confirm(
+        `Question ${list} ${one ? 'is' : 'are'} not answered yet.\n\nPress OK to go to ${one ? 'it' : 'the first one'} and answer.\nPress Cancel to submit without answering ${one ? 'it' : 'them'} (cannot be changed later).`
+      );
+      if (goBack) {
+        setIndex(missing[0] - 1);
+        return;
+      }
+    } else if (!window.confirm('Submit your test now? You cannot change answers after submitting.')) {
+      return;
+    }
+    finish({ test, answers });
   };
 
   /* ---------------------------- INTRO / INSTRUCTIONS ---------------------------- */

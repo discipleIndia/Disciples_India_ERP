@@ -10,7 +10,7 @@ import { useDashboard } from '../context/DashboardContext';
 import { DataTable } from '../components/tables/DataTable';
 import { Card, ErrorState, PageHeader, SkeletonRows, StatusBadge } from '../components/common/UIPrimitives';
 import { ConfirmModal } from '../components/modals/ConfirmModal';
-import { DEGREE_OPTIONS, OVERALL_STATUSES, PIPELINE_STAGES, TRAINING_STATUSES } from '../utils/constants';
+import { DEGREE_OPTIONS, OVERALL_STATUSES, PIPELINE_STAGES, TRAINING_STATUSES, stageLabel } from '../utils/constants';
 import { formatDate } from '../utils/helpers';
 
 export function CandidatesPage() {
@@ -375,7 +375,7 @@ export function CandidatesPage() {
           >
             <option value="">All Pipeline Stages</option>
             {PIPELINE_STAGES.map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{stageLabel(s)}</option>
             ))}
           </select>
           <select
@@ -385,7 +385,7 @@ export function CandidatesPage() {
           >
             <option value="">All Active Statuses</option>
             {OVERALL_STATUSES.filter((s) => s !== 'Rejected').map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{stageLabel(s)}</option>
             ))}
           </select>
           <select
@@ -395,7 +395,7 @@ export function CandidatesPage() {
           >
             <option value="">All Training Statuses</option>
             {TRAINING_STATUSES.map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{stageLabel(s)}</option>
             ))}
           </select>
           <select
@@ -506,7 +506,7 @@ export function CandidatesPage() {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 >
                   {PIPELINE_STAGES.map((s) => (
-                    <option key={s} value={s}>{s}</option>
+                    <option key={s} value={s}>{stageLabel(s)}</option>
                   ))}
                 </select>
               </div>
@@ -518,7 +518,7 @@ export function CandidatesPage() {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 >
                   {OVERALL_STATUSES.map((s) => (
-                    <option key={s} value={s}>{s}</option>
+                    <option key={s} value={s}>{stageLabel(s)}</option>
                   ))}
                 </select>
               </div>

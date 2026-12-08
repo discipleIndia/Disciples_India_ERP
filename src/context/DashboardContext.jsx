@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { useAuth } from './AuthContext';
 import { masterService } from '../services/masterService';
 import { DEFAULT_DASHBOARDS } from '../config/seedData';
+import { setApiDashboard, setApiDashboards } from '../services/apiClient';
 
 const STORAGE_KEY = 'htd_erp_active_dashboard';
 const DashboardContext = createContext(null);
@@ -13,11 +14,14 @@ export function DashboardProvider({ children }) {
   const { user } = useAuth();
   const [dashboards, setDashboards] = useState(DEFAULT_DASHBOARDS);
   const [active, setActive] = useState(() => {
+    let saved = 'ALL';
     try {
-      return localStorage.getItem(STORAGE_KEY) || 'ALL';
+      saved = localStorage.getItem(STORAGE_KEY) || 'ALL';
     } catch {
-      return 'ALL';
+      // ignore
     }
+    setApiDashboard(saved); // before any child page fires its first request
+    return saved;
   });
 
   useEffect(() => {
@@ -28,7 +32,17 @@ export function DashboardProvider({ children }) {
       .catch(() => {});
   }, [user]);
 
+  // keep the API layer in step with the selected dashboard (also on first load / after refresh)
+  useEffect(() => {
+    setApiDashboards(dashboards);
+  }, [dashboards]);
+
+  useEffect(() => {
+    setApiDashboard(dashboards.some((d) => d.DashboardCode === active) ? active : 'ALL');
+  }, [active, dashboards]);
+
   const setActiveDashboard = useCallback((code) => {
+    setApiDashboard(code);
     setActive(code);
     try {
       localStorage.setItem(STORAGE_KEY, code);

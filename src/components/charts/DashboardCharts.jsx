@@ -56,7 +56,7 @@ export function DashboardCharts({ charts }) {
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={charts.conversionFunnel}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="stage" tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={48} />
+                <XAxis dataKey="stage" tickFormatter={(v) => (v === 'Assessment' ? 'Employability Test' : v)} tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={48} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                 <Tooltip />
                 <Bar dataKey="count" fill="#1e3f6e" radius={[4, 4, 0, 0]} />
@@ -107,7 +107,7 @@ export function DashboardCharts({ charts }) {
       </Card>
 
       {/* 5. Assessment Pass / Fail */}
-      <Card title="Assessment Pass / Fail" subtitle="Attempt evaluation outcomes">
+      <Card title="Employability Test Pass / Fail" subtitle="Attempt evaluation outcomes">
         {!charts.assessmentPassFail?.some((x) => x.value > 0) ? (
           <ChartPlaceholder empty />
         ) : (

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CalendarCheck, CheckCircle2, Clock, Loader2, Utensils } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { callApi } from '../../services/apiClient';
-import { slotLabel } from '../../utils/slots';
+import { LUNCH_BREAK, slotRangeLabel } from '../../utils/slots';
 
 const fmtDay = (ymd) => {
   const d = new Date(`${ymd}T12:00:00`);
@@ -12,6 +12,45 @@ const fmtDay = (ymd) => {
     long: d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
   };
 };
+
+/** Time buttons for one day. The 1 PM - 2 PM lunch break is shown between the morning and afternoon slots but cannot be booked. */
+function SlotGrid({ slots, selected, onPick, cols }) {
+  const firstAfternoon = slots.findIndex((x) => x.time >= LUNCH_BREAK.end);
+  const items = slots.map((x) => ({ ...x }));
+  if (firstAfternoon > 0) items.splice(firstAfternoon, 0, { lunch: true, time: 'lunch' });
+  return (
+    <div className={`mt-3 grid grid-cols-2 gap-2 ${cols}`}>
+      {items.map((sl) =>
+        sl.lunch ? (
+          <div
+            key="lunch"
+            className="inline-flex cursor-not-allowed items-center justify-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 py-2 text-[11px] font-semibold text-slate-400"
+            title="Lunch break - no booking"
+          >
+            <Utensils className="h-3 w-3" /> {LUNCH_BREAK.label} · Lunch break
+          </div>
+        ) : (
+          <button
+            key={sl.time}
+            type="button"
+            disabled={!sl.available}
+            onClick={() => onPick(sl.time)}
+            className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-semibold transition ${
+              selected === sl.time
+                ? 'border-accent-500 bg-accent-500 text-white shadow-sm'
+                : sl.available
+                ? 'border-slate-200 bg-white text-slate-800 hover:border-accent-500 hover:text-accent-600'
+                : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300 line-through'
+            }`}
+          >
+            <Clock className="h-3 w-3" />
+            {slotRangeLabel(sl.time, sl.end)}
+          </button>
+        )
+      )}
+    </div>
+  );
+}
 
 /** Reusable picker: date chips + time grid. `params` = { ProgramCode } (before registration) or { CandidateID }. */
 export function SlotPicker({ params, value, onChange, onLoaded, reloadKey = 0 }) {
@@ -78,33 +117,14 @@ export function SlotPicker({ params, value, onChange, onLoaded, reloadKey = 0 })
               );
             })}
           </div>
-          <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">
-            {slots.map((sl) => (
-              <button
-                key={sl.time}
-                type="button"
-                disabled={!sl.available}
-                onClick={() => onChange({ date: day, time: sl.time })}
-                className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-semibold transition ${
-                  value?.date === day && value?.time === sl.time
-                    ? 'border-accent-500 bg-accent-500 text-white shadow-sm'
-                    : sl.available
-                    ? 'border-slate-200 bg-white text-slate-800 hover:border-accent-500 hover:text-accent-600'
-                    : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300 line-through'
-                }`}
-              >
-                <Clock className="h-3 w-3" />
-                {slotLabel(sl.time)}
-              </button>
-            ))}
-          </div>
+          <SlotGrid slots={slots} selected={value?.date === day ? value?.time : ''} onPick={(t) => onChange({ date: day, time: t })} cols="sm:grid-cols-3" />
         </>
       )}
     </div>
   );
 }
 
-/** Counselling slot picker: 10 AM – 4 PM, lunch break 1–2 PM removed. */
+/** Counselling slot picker: one-hour slots 10 AM – 1 PM and 2 PM – 5 PM, 6 PM – 8 PM; lunch break 1–2 PM is not bookable. */
 export function SlotBooking({ candidate, booked, onBooked }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -137,7 +157,7 @@ export function SlotBooking({ candidate, booked, onBooked }) {
         </div>
         <div className="mt-2 text-sm text-slate-800">
           <div className="font-semibold">{f.long}</div>
-          <div className="font-mono text-lg font-bold text-navy-900">{slotLabel(booked.SlotTime)}</div>
+          <div className="font-mono text-lg font-bold text-navy-900">{slotRangeLabel(booked.SlotTime)}</div>
           {booked.CounsellorName && <div className="mt-1 text-xs text-slate-600">with {booked.CounsellorName}</div>}
         </div>
         <p className="mt-2 text-[11px] text-slate-600">A confirmation e-mail with your score and slot has been sent to you and your counsellor.</p>
@@ -170,7 +190,7 @@ export function SlotBooking({ candidate, booked, onBooked }) {
         <h3 className="text-sm font-bold text-navy-900">Book your counselling slot</h3>
       </div>
       <p className="mt-1 text-[11px] text-slate-600">
-        Counselling hours <strong>10:00 AM – 4:00 PM</strong> <span className="inline-flex items-center gap-1 text-slate-500"><Utensils className="h-3 w-3" /> lunch break 1:00 – 2:00 PM (no slots)</span>. Sundays closed.
+        One-hour slots, <strong>10 AM – 5 PM</strong> and <strong>6 PM – 8 PM</strong> <span className="inline-flex items-center gap-1 text-slate-500"><Utensils className="h-3 w-3" /> lunch break 1:00 – 2:00 PM (no booking)</span>. Sundays closed.
       </p>
 
       {error && (
@@ -213,32 +233,13 @@ export function SlotBooking({ candidate, booked, onBooked }) {
             })}
           </div>
 
-          <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
-            {slots.map((s) => (
-              <button
-                key={s.time}
-                type="button"
-                disabled={!s.available}
-                onClick={() => setTime(s.time)}
-                className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-semibold transition ${
-                  time === s.time
-                    ? 'border-accent-500 bg-accent-500 text-white shadow-sm'
-                    : s.available
-                    ? 'border-slate-200 bg-white text-slate-800 hover:border-accent-500 hover:text-accent-600'
-                    : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300 line-through'
-                }`}
-              >
-                <Clock className="h-3 w-3" />
-                {slotLabel(s.time)}
-              </button>
-            ))}
-          </div>
+          <SlotGrid slots={slots} selected={time} onPick={setTime} cols="sm:grid-cols-3" />
 
           <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
             <div className="text-[11px] text-slate-600">
               {time ? (
                 <>
-                  Selected: <strong>{fmtDay(day).long}</strong> at <strong>{slotLabel(time)}</strong>
+                  Selected: <strong>{fmtDay(day).long}</strong> at <strong>{slotRangeLabel(time)}</strong>
                 </>
               ) : (
                 'Pick a date and a time.'

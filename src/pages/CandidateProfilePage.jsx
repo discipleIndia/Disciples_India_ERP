@@ -50,7 +50,7 @@ import {
 const TABS = [
   'Overview',
   'Enquiry',
-  'Assessments',
+  'Employability Test',
   'Counselling',
   'Follow-ups',
   'L1 & L2',
@@ -355,7 +355,7 @@ export function CandidateProfilePage() {
   // 12-stage live tracker aligned with user's exact 12-step lifecycle
   const TRACKER_STEPS = [
     { num: 1, label: 'Enquiry Registration', tab: 'Enquiry', done: true },
-    { num: 2, label: 'Program Assessment', tab: 'Assessments', done: profile.assessments.length > 0 },
+    { num: 2, label: 'Employability Test', tab: 'Employability Test', done: profile.assessments.length > 0 || (c.TestScore !== '' && c.TestScore !== undefined && c.TestScore !== null) },
     { num: 3, label: 'Counselling', tab: 'Counselling', done: profile.counselling.length > 0 },
     { num: 4, label: 'Follow-ups', tab: 'Follow-ups', done: profile.followUps.length > 0 },
     { num: 5, label: 'L1 Assessment', tab: 'L1 & L2', done: profile.l1Results.some((r) => r.Result === 'Selected') },
@@ -524,8 +524,8 @@ export function CandidateProfilePage() {
 
           <Card title="Quick Summary & Shortcuts">
             <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <button type="button" onClick={() => setActiveTab('Assessments')} className="rounded-lg border border-slate-200 p-3 text-left hover:bg-slate-50">
-                <div className="font-semibold text-navy-900">Assessments ({profile.assessments.length})</div>
+              <button type="button" onClick={() => setActiveTab('Employability Test')} className="rounded-lg border border-slate-200 p-3 text-left hover:bg-slate-50">
+                <div className="font-semibold text-navy-900">Employability Test ({profile.assessments.length})</div>
                 <div className="text-slate-500">View score &amp; attempts</div>
               </button>
               <button type="button" onClick={() => setActiveTab('Counselling')} className="rounded-lg border border-slate-200 p-3 text-left hover:bg-slate-50">
@@ -566,9 +566,9 @@ export function CandidateProfilePage() {
         </Card>
       )}
 
-      {activeTab === 'Assessments' && (
+      {activeTab === 'Employability Test' && (
         <Card
-          title="2. Program Assessment Attempts"
+          title="2. Employability Test Attempts"
           headerRight={
             can('assessments', 'V') && (
               <button type="button" onClick={() => navigate(`/assessments?candidateId=${id}`)} className="rounded-lg bg-navy-700 px-3 py-1.5 text-xs font-semibold text-white">
@@ -578,7 +578,7 @@ export function CandidateProfilePage() {
           }
         >
           {profile.assessments.length === 0 ? (
-            <p className="text-xs text-slate-500">No assessment attempts recorded yet.</p>
+            <p className="text-xs text-slate-500">No employability test attempts recorded yet.</p>
           ) : (
             <div className="space-y-3">
               {profile.assessments.map((a) => (

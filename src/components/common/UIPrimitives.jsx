@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, Inbox, RefreshCw } from 'lucide-react';
 import { getStatusBadgeTone } from '../../utils/helpers';
+import { stageLabel } from '../../utils/constants';
 
 export function StatusBadge({ value, className = '' }) {
   return (
@@ -9,7 +10,7 @@ export function StatusBadge({ value, className = '' }) {
         value
       )} ${className}`}
     >
-      {value || '—'}
+      {stageLabel(value) || '—'}
     </span>
   );
 }

@@ -179,8 +179,11 @@ function onOpen() {
   try {
     SpreadsheetApp.getUi()
       .createMenu('HTD ERP')
+      .addItem('0. RUN FULL SETUP (everything below, in one go)', 'runFullSetup')
       .addItem('1. Initialize All 20 Tabs & Drive Folder', 'setupEnvironment')
       .addItem('2. Show Workbook & Drive IDs', 'showSetupIds_')
+      .addItem('3. Set up dashboard sheets (one Sheet per program)', 'setupDashboardBooks')
+      .addItem('4. Copy existing data into dashboard sheets', 'migrateDataToDashboardBooks')
       .addToUi();
   } catch (e) {
     // Ignored when executed outside Spreadsheet UI context
@@ -374,15 +377,6 @@ function getSpreadsheet_() {
   throw new Error('GOOGLE_SHEET_ID is not configured and script is not bound to a Google Sheet.');
 }
 
-function getSheet_(name) {
-  var ss = getSpreadsheet_();
-  var sheet = ss.getSheetByName(name);
-  if (!sheet) {
-    throw new Error('Missing worksheet tab: ' + name + '. Run setupEnvironment() first.');
-  }
-  return sheet;
-}
-
 /**
  * SEC-07: Prevent Google Sheets formula injection by prefixing =, +, -, @, tab, CR.
  */
@@ -429,9 +423,11 @@ function generatePrefixedId_(prefix) {
   var maxSeq = Number(props.getProperty(propKey) || 0);
   var padLen = meta ? meta.pad : 3;
 
-  if (meta) {
-    var rows = readColumns_(meta.sheet, [meta.field]);
-    var pat = new RegExp('^' + prefix + '-(\\d+)$');
+  // The counter is the source of truth (one counter across ALL dashboard workbooks). A sheet scan is only needed the very
+  // first time (counter missing) - scanning on every save made big sheets slow.
+  if (meta && !maxSeq) {
+    var rows = withDash_('*', function () { return readColumns_(meta.sheet, [meta.field]); });
+    var pat = new RegExp('^' + prefix + '-(\d+)$');
     rows.forEach(function (r) {
       var val = String(r[meta.field] || '');
       var m = val.match(pat);
@@ -449,8 +445,99 @@ function generatePrefixedId_(prefix) {
   return prefix + '-' + numStr;
 }
 
+// ------------------------- Per-dashboard workbooks (v2) -------------------------
+/**
+ * Each dashboard (program family) can keep its transactional data in its OWN Google Sheet so every dashboard loads and saves fast.
+ * Setting  SHEET_ID_<DashboardCode>  (Settings tab) = Google Sheet ID or URL of that dashboard's workbook.
+ * A dashboard WITHOUT that setting keeps using this (main) workbook, so nothing is lost and nothing breaks.
+ * Master data (Employees, Programs, Dashboards, MasterLists, Settings, Assessments, Questions, BankPartners) always stays in the main workbook.
+ */
+var DATA_SHEETS = {
+  Candidates: 'CandidateID', EmployabilityTests: 'TestID', Counselling: 'CounsellingID', FollowUps: 'FollowUpID',
+  L1Results: 'L1ID', L2Results: 'L2ID', Offers: 'OfferID', Payments: 'PaymentID', Joining: 'JoiningID',
+  Training: 'TrainingID', TrainingMonthlyProgress: 'ProgressID', Documents: 'DocumentID', ActivityLogs: 'ActivityID',
+  AssessmentAttempts: 'AttemptID', AssessmentAnswers: 'AnswerID'
+};
+var MEMO_SHEETS = { Settings: 1, Programs: 1, Employees: 1, Dashboards: 1 };
+/** Per-execution state: dash = '' (main workbook) | DashboardCode | '*' (read across all dashboard workbooks). */
+var CTX_ = { dash: '', memo: {}, books: {} };
+
+function withDash_(code, fn) {
+  var prev = CTX_.dash;
+  CTX_.dash = code;
+  try { return fn(); } finally { CTX_.dash = prev; }
+}
+
+/** Workbook ID configured for a dashboard ('' = use the main workbook). Accepts a bare ID or a full Google Sheets URL. */
+function dashBookId_(code) {
+  if (!code || code === '*') return '';
+  var raw = String(getSettingsMap_()['SHEET_ID_' + code] || '').trim();
+  if (!raw) return '';
+  var m = raw.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  var id = m ? m[1] : raw;
+  try {
+    var main = getSpreadsheet_().getId();
+    return id === main ? '' : id;
+  } catch (e) { return id; }
+}
+
+function getDataSpreadsheet_(code) {
+  var id = dashBookId_(code);
+  if (!id) return getSpreadsheet_();
+  if (!CTX_.books[id]) CTX_.books[id] = SpreadsheetApp.openById(id);
+  return CTX_.books[id];
+}
+
+/** Distinct dashboard codes, one per workbook, used when reading "ALL dashboards". '' stands for the main workbook. */
+function dataBookCodes_() {
+  var seen = {}, out = [], needMain = false;
+  readAllRows_('Dashboards').forEach(function (d) {
+    if (String(d.Active).toLowerCase() === 'false') return;
+    var id = dashBookId_(d.DashboardCode);
+    if (!id) needMain = true;
+    else if (!seen[id]) { seen[id] = 1; out.push(d.DashboardCode); }
+  });
+  if (needMain || !out.length) out.unshift('');
+  return out;
+}
+
+function sheetFor_(name) {
+  var ss = DATA_SHEETS[name] ? getDataSpreadsheet_(CTX_.dash) : getSpreadsheet_();
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    throw new Error('Missing worksheet tab: ' + name + '. Run setupEnvironment() / setupDashboardBooks() first.');
+  }
+  return sheet;
+}
+
+/** Sheet for WRITING. Touching a master sheet drops its in-memory copy so later reads in this request are fresh. */
+function getSheet_(name) {
+  if (MEMO_SHEETS[name]) delete CTX_.memo[name];
+  return sheetFor_(name);
+}
+
+function isAllCtx_(name) { return CTX_.dash === '*' && Boolean(DATA_SHEETS[name]); }
+
 function readAllRows_(sheetName) {
-  var sheet = getSheet_(sheetName);
+  if (isAllCtx_(sheetName)) {
+    var all = [];
+    dataBookCodes_().forEach(function (code) {
+      withDash_(code, function () {
+        readAllRowsOne_(sheetName).forEach(function (r) { r._dash = code; all.push(r); });
+      });
+    });
+    return all;
+  }
+  if (MEMO_SHEETS[sheetName]) {
+    var hit = CTX_.memo[sheetName];
+    if (!hit) hit = CTX_.memo[sheetName] = readAllRowsOne_(sheetName);
+    return hit.map(function (r) { return Object.assign({}, r); });
+  }
+  return readAllRowsOne_(sheetName);
+}
+
+function readAllRowsOne_(sheetName) {
+  var sheet = sheetFor_(sheetName);
   var lastRow = sheet.getLastRow();
   var lastCol = sheet.getLastColumn();
   if (lastRow < 2 || lastCol < 1) return [];
@@ -478,10 +565,23 @@ function readAllRows_(sheetName) {
 
 /** Reads ONLY the requested columns (much cheaper than readAllRows_ on big sheets). Rows keep _rowIndex. */
 function readColumns_(sheetName, fields) {
-  var sheet = getSheet_(sheetName);
+  if (isAllCtx_(sheetName)) {
+    var all = [];
+    dataBookCodes_().forEach(function (code) {
+      withDash_(code, function () {
+        readColumnsOne_(sheetName, fields).forEach(function (r) { r._dash = code; all.push(r); });
+      });
+    });
+    return all;
+  }
+  return readColumnsOne_(sheetName, fields);
+}
+
+function readColumnsOne_(sheetName, fields) {
+  var sheet = sheetFor_(sheetName);
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
-  var headers = SHEET_SCHEMA[sheetName];
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
   var cols = fields.map(function (f) { return headers.indexOf(f) + 1; });
   var out = [];
   var data = cols.map(function (c) { return c > 0 ? sheet.getRange(2, c, lastRow - 1, 1).getValues() : null; });
@@ -501,16 +601,27 @@ function readColumns_(sheetName, fields) {
 
 /** Finds ONE row by key (TextFinder) and reads only that row - O(1) reads instead of scanning the whole sheet. */
 function readRowByKey_(sheetName, keyField, keyValue) {
-  var sheet = getSheet_(sheetName);
-  var headers = SHEET_SCHEMA[sheetName];
+  if (isAllCtx_(sheetName)) {
+    var codes = dataBookCodes_();
+    for (var i = 0; i < codes.length; i++) {
+      var hit = withDash_(codes[i], function () { return readRowByKeyOne_(sheetName, keyField, keyValue); });
+      if (hit) { hit._dash = codes[i]; return hit; }
+    }
+    return null;
+  }
+  return readRowByKeyOne_(sheetName, keyField, keyValue);
+}
+
+function readRowByKeyOne_(sheetName, keyField, keyValue) {
+  var sheet = sheetFor_(sheetName);
   var lastRow = sheet.getLastRow();
-  var col = headers.indexOf(keyField) + 1;
+  var live = lastRow < 1 ? [] : sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var col = live.indexOf(keyField) + 1;
   if (lastRow < 2 || col < 1) return null;
-  var hit = sheet.getRange(2, col, lastRow - 1, 1).createTextFinder(String(keyValue)).matchEntireCell(true).matchCase(true).findNext();
-  if (!hit) return null;
-  var rowIdx = hit.getRow();
-  var vals = sheet.getRange(rowIdx, 1, 1, sheet.getLastColumn()).getValues()[0];
-  var live = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var found = sheet.getRange(2, col, lastRow - 1, 1).createTextFinder(String(keyValue)).matchEntireCell(true).matchCase(true).findNext();
+  if (!found) return null;
+  var rowIdx = found.getRow();
+  var vals = sheet.getRange(rowIdx, 1, 1, live.length).getValues()[0];
   var obj = { _rowIndex: rowIdx };
   for (var j = 0; j < live.length; j++) {
     var v = vals[j];
@@ -518,6 +629,39 @@ function readRowByKey_(sheetName, keyField, keyValue) {
     obj[live[j]] = v;
   }
   return obj;
+}
+
+/** All rows whose `field` equals `value` - reads only the matching rows (TextFinder), not the whole sheet. */
+function readRowsByValue_(sheetName, field, value) {
+  if (isAllCtx_(sheetName)) {
+    var all = [];
+    dataBookCodes_().forEach(function (code) {
+      withDash_(code, function () { readRowsByValueOne_(sheetName, field, value).forEach(function (r) { all.push(r); }); });
+    });
+    return all;
+  }
+  return readRowsByValueOne_(sheetName, field, value);
+}
+
+function readRowsByValueOne_(sheetName, field, value) {
+  var sheet = sheetFor_(sheetName);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var live = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var col = live.indexOf(field) + 1;
+  if (col < 1) return [];
+  var hits = sheet.getRange(2, col, lastRow - 1, 1).createTextFinder(String(value)).matchEntireCell(true).matchCase(true).findAll();
+  return hits.map(function (h) {
+    var rowIdx = h.getRow();
+    var vals = sheet.getRange(rowIdx, 1, 1, live.length).getValues()[0];
+    var obj = { _rowIndex: rowIdx };
+    for (var j = 0; j < live.length; j++) {
+      var v = vals[j];
+      if (v instanceof Date) v = v.toISOString();
+      obj[live[j]] = v;
+    }
+    return obj;
+  });
 }
 
 function appendObjectRow_(sheetName, obj) {
@@ -535,6 +679,9 @@ function updateObjectRow_(sheetName, keyField, keyValue, updates) {
   var headers = SHEET_SCHEMA[sheetName];
   var row = readRowByKey_(sheetName, keyField, keyValue);
   if (!row) return null;
+  if (row._dash !== undefined) { // found while reading ALL dashboards: write into the workbook that holds it
+    return withDash_(row._dash, function () { return updateObjectRow_(sheetName, keyField, keyValue, updates); });
+  }
   var merged = {};
   headers.forEach(function (h) {
     merged[h] = updates.hasOwnProperty(h) ? updates[h] : row[h];
@@ -544,6 +691,206 @@ function updateObjectRow_(sheetName, keyField, keyValue, updates) {
   });
   sheet.getRange(row._rowIndex, 1, 1, headers.length).setValues([rowArr]);
   return merged;
+}
+
+/** Which candidate-keyed / id-keyed sheets can locate a record when the request carries no dashboard hint. */
+var ID_FIELD_SHEET = {
+  FollowUpID: 'FollowUps', PaymentID: 'Payments', TrainingID: 'Training', JoiningID: 'Joining', OfferID: 'Offers',
+  CounsellingID: 'Counselling', L1ID: 'L1Results', L2ID: 'L2Results', AttemptID: 'AssessmentAttempts', DocumentID: 'Documents'
+};
+
+/** Cache key of the candidate -> workbook map. The version changes whenever dashboard sheets are (re)configured or data is migrated. */
+function candCacheKey_(candidateId) {
+  return 'cb' + (PropertiesService.getScriptProperties().getProperty('BOOK_MAP_VER') || '0') + '_' + candidateId;
+}
+function bumpBookMapVersion_() {
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty('BOOK_MAP_VER', String(Number(props.getProperty('BOOK_MAP_VER') || 0) + 1));
+}
+
+/** Dashboard workbook that holds a candidate ('' = main). Cached 6 h so the student flow never scans. */
+function candidateDash_(candidateId) {
+  if (!candidateId) return null;
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get(candCacheKey_(candidateId));
+  if (hit !== null) return hit === '-' ? '' : hit;
+  var codes = dataBookCodes_();
+  for (var i = 0; i < codes.length; i++) {
+    var row = withDash_(codes[i], function () { return readRowByKeyOne_('Candidates', 'CandidateID', candidateId); });
+    if (row) {
+      try { cache.put(candCacheKey_(candidateId), codes[i] || '-', 21600); } catch (e) { /* ignore */ }
+      return codes[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Decides which workbook a request works on. Order: program (its dashboard) > explicit DashboardCode > candidate lookup >
+ * other record IDs. Reads with no hint combine all dashboards ('*'); writes with no hint go to the main workbook.
+ */
+function resolveDashCtx_(payload, isWrite) {
+  payload = payload || {};
+  var pc = payload.ProgramCode || payload.programCode;
+  if (pc) {
+    var prog = readAllRows_('Programs').filter(function (p) { return p.ProgramCode === pc; })[0];
+    if (prog && prog.DashboardCode) return String(prog.DashboardCode);
+  }
+  var dc = payload.DashboardCode || payload.dashboardCode;
+  if (dc && dc !== 'ALL') return String(dc);
+  var cid = payload.CandidateID || payload.candidateId;
+  if (cid) {
+    var d = candidateDash_(cid);
+    if (d !== null) return d;
+  }
+  var keys = Object.keys(ID_FIELD_SHEET);
+  for (var i = 0; i < keys.length; i++) {
+    var v = payload[keys[i]];
+    if (!v) continue;
+    var codes = dataBookCodes_();
+    for (var j = 0; j < codes.length; j++) {
+      var found = withDash_(codes[j], function () { return readRowByKeyOne_(ID_FIELD_SHEET[keys[i]], keys[i], v); });
+      if (found) return codes[j];
+    }
+  }
+  return isWrite ? '' : '*';
+}
+
+function upsertSetting_(key, value, description) {
+  var updated = updateObjectRow_('Settings', 'Key', key, { Key: key, Value: value });
+  if (!updated) appendObjectRow_('Settings', { Key: key, Value: value, Description: description || '' });
+}
+
+/** Creates any missing tab (with headers) in one dashboard workbook. */
+function initDashboardBook_(ss) {
+  Object.keys(DATA_SHEETS).forEach(function (name) {
+    var sh = ss.getSheetByName(name) || ss.insertSheet(name);
+    ensureHeaders_(sh, SHEET_SCHEMA[name]);
+  });
+  var cand = ss.getSheetByName('Candidates');
+  var header = cand.getRange(1, 1, 1, cand.getLastColumn()).getValues()[0];
+  ['SlotDate', 'SlotTime'].forEach(function (h) {
+    var c = header.indexOf(h);
+    if (c >= 0) cand.getRange(2, c + 1, Math.max(cand.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+  });
+  var blank = ss.getSheetByName('Sheet1');
+  if (blank && blank.getLastRow() === 0 && ss.getSheets().length > 1) { try { ss.deleteSheet(blank); } catch (e) { /* ignore */ } }
+}
+
+/**
+ * ONE-CLICK SETUP. Run this single function (menu: HTD ERP > 0. RUN FULL SETUP) after pasting the script.
+ * It is safe to run again at any time (nothing is deleted, nothing is duplicated). It will:
+ *  1. create/repair every tab + header in the main workbook, default settings, dashboards, programs, lists, Drive folders;
+ *  2. rename the dashboards to their new names and point ERP_URL to the enquiry sub-domain;
+ *  3. create one Google Sheet per dashboard (inside Drive > HTD_ERP > Dashboard_Sheets) with all tabs, and save their IDs;
+ *  4. copy the data already in the main workbook into the right dashboard sheet;
+ *  5. ask Google for the e-mail permission (sends one test mail to you).
+ * The first run shows Google's "Authorization required" screen: Review permissions > choose your account > Allow.
+ */
+function runFullSetup() {
+  var log = [];
+  function step(label, fn) {
+    try { fn(); log.push('OK    ' + label); } catch (e) { log.push('FAILED ' + label + ' -> ' + (e && e.message ? e.message : e)); }
+  }
+  step('1. Main workbook tabs, settings, master data, Drive folders', setupEnvironment);
+  step('2. Dashboard names + ERP_URL', function () {
+    getDashboards_(); // applies the dashboard renames
+    var url = String(getSettingsMap_().ERP_URL || '').trim();
+    if (!url || url.indexOf('enquiry.disciplesindia.com') === -1) {
+      upsertSetting_('ERP_URL', 'https://enquiry.disciplesindia.com/#/login', 'Public URL of the ERP (used for the button in e-mails)');
+    }
+    invalidatePublicCache_();
+  });
+  step('3. One Google Sheet per dashboard', setupDashboardBooks);
+  step('4. Copy existing data into dashboard sheets', migrateDataToDashboardBooks);
+  step('5. E-mail permission (test mail to you)', authorizeMail);
+  var sheets = [];
+  readAllRows_('Dashboards').forEach(function (d) {
+    var id = dashBookId_(d.DashboardCode);
+    sheets.push(d.DashboardCode + ' (' + d.DashboardName + '): ' + (id ? 'https://docs.google.com/spreadsheets/d/' + id : 'main workbook'));
+  });
+  var text = log.join('\n') + '\n\nDashboard sheets:\n' + sheets.join('\n') +
+    '\n\nLAST STEP (manual, 1 minute): Deploy > Manage deployments > pencil icon > Version: New version > Deploy.';
+  Logger.log(text);
+  try { SpreadsheetApp.getUi().alert('HTD ERP full setup', text, SpreadsheetApp.getUi().ButtonSet.OK); } catch (e) { /* run from editor: see Execution log */ }
+  return log;
+}
+
+/**
+ * RUN ONCE (menu: HTD ERP > 3. Set up dashboard sheets). For every active dashboard:
+ *  - if Settings has SHEET_ID_<code>, that workbook gets all required tabs/headers;
+ *  - otherwise a NEW Google Sheet "HTD ERP - <dashboard name>" is created and its ID saved to Settings.
+ */
+function setupDashboardBooks() {
+  var report = [];
+  readAllRows_('Dashboards').forEach(function (d) {
+    if (String(d.Active).toLowerCase() === 'false') return;
+    var code = String(d.DashboardCode);
+    var id = dashBookId_(code);
+    var ss;
+    if (id) {
+      ss = SpreadsheetApp.openById(id);
+    } else {
+      ss = SpreadsheetApp.create('HTD ERP - ' + d.DashboardName);
+      upsertSetting_('SHEET_ID_' + code, ss.getId(), 'Google Sheet holding all data of dashboard ' + code + ' (' + d.DashboardName + ')');
+      CTX_.books = {};
+      try { DriveApp.getFileById(ss.getId()).moveTo(getOrCreateSubfolder_(ensureRootDriveFolders_(), 'Dashboard_Sheets')); } catch (mvErr) { Logger.log('Could not move sheet to Drive folder: ' + mvErr); }
+    }
+    initDashboardBook_(ss);
+    report.push(code + ' -> ' + ss.getUrl());
+  });
+  bumpBookMapVersion_();
+  Logger.log(report.join('\n'));
+  return report;
+}
+
+/**
+ * Copies existing rows from the MAIN workbook into each dashboard's own workbook (Candidates by DashboardCode, every other
+ * tab by the candidate it belongs to). Nothing is deleted from the main workbook and already-copied rows are skipped,
+ * so it is safe to run more than once. Run AFTER setupDashboardBooks().
+ */
+function migrateDataToDashboardBooks() {
+  var mainSS = getSpreadsheet_();
+  var candDash = {};
+  withDash_('', function () {
+    readColumnsOne_('Candidates', ['CandidateID', 'DashboardCode']).forEach(function (c) { candDash[c.CandidateID] = c.DashboardCode || ''; });
+  });
+  var attemptCand = {};
+  withDash_('', function () {
+    readColumnsOne_('AssessmentAttempts', ['AttemptID', 'CandidateID']).forEach(function (a) { attemptCand[a.AttemptID] = a.CandidateID; });
+  });
+  var summary = [];
+  Object.keys(DATA_SHEETS).forEach(function (name) {
+    var rows = withDash_('', function () { return readAllRowsOne_(name); });
+    var key = DATA_SHEETS[name];
+    var byDash = {};
+    rows.forEach(function (r) {
+      var cid = name === 'AssessmentAnswers' ? attemptCand[r.AttemptID] : r.CandidateID;
+      var dash = candDash[cid];
+      if (dash === undefined) return;
+      (byDash[dash] = byDash[dash] || []).push(r);
+    });
+    Object.keys(byDash).forEach(function (dash) {
+      var id = dashBookId_(dash);
+      if (!id) return; // this dashboard still lives in the main workbook
+      var ss = getDataSpreadsheet_(dash);
+      var sh = ss.getSheetByName(name);
+      if (!sh) return;
+      var have = {};
+      withDash_(dash, function () { readColumnsOne_(name, [key]).forEach(function (r) { have[r[key]] = true; }); });
+      var headers = SHEET_SCHEMA[name];
+      var out = byDash[dash].filter(function (r) { return !have[r[key]]; }).map(function (r) {
+        return headers.map(function (h) { return sanitizeCell_(r[h] !== undefined ? r[h] : ''); });
+      });
+      if (out.length) {
+        sh.getRange(sh.getLastRow() + 1, 1, out.length, headers.length).setValues(out);
+        summary.push(name + ' -> ' + dash + ': ' + out.length + ' rows copied');
+      }
+    });
+  });
+  bumpBookMapVersion_();
+  Logger.log(summary.length ? summary.join('\n') : 'Nothing to copy (already migrated, or dashboards still use the main workbook).');
+  return summary;
 }
 
 function logActivity_(candidateId, activityType, description, updatedBy, prevStatus, newStatus) {
@@ -908,8 +1255,9 @@ function handleRequest_(req) {
 
     var result;
     try {
+      CTX_.dash = resolveDashCtx_(payload, isWrite);
       result = dispatchAction_(action, payload, actor);
-      if (isWrite) invalidatePublicCache_();
+      if (isWrite) { invalidatePublicCache_(); try { CacheService.getScriptCache().put('stats_ver', String(new Date().getTime()), 21600); } catch (sv) { /* ignore */ } }
       if (isWrite && payload.idempotencyKey) {
         storeIdempotency_(payload.idempotencyKey, result);
       }
@@ -961,7 +1309,7 @@ function dispatchAction_(action, payload, actor) {
     case 'getEmployabilityTests':
       return getEmployabilityTests_(payload);
     case 'getDashboardStats':
-      return getDashboardStats_(payload, actor);
+      return cachedStats_(payload, actor);
 
     // Candidates
     case 'getCandidates':
@@ -1533,14 +1881,16 @@ function generateCandidateId_() {
   var props = PropertiesService.getScriptProperties();
   var propKey = 'SEQ_CAND_' + year;
   var maxSeq = Number(props.getProperty(propKey) || 0);
-  var candidates = readColumns_('Candidates', ['CandidateID']);
-  candidates.forEach(function (c) {
-    var id = String(c.CandidateID || '');
-    if (id.indexOf(pattern) === 0) {
-      var num = parseInt(id.substring(pattern.length), 10);
-      if (!isNaN(num) && num > maxSeq) maxSeq = num;
-    }
-  });
+  // One counter for all dashboards. Scan the sheets only when the counter does not exist yet (first ever registration).
+  if (!maxSeq) {
+    withDash_('*', function () { return readColumns_('Candidates', ['CandidateID']); }).forEach(function (c) {
+      var id = String(c.CandidateID || '');
+      if (id.indexOf(pattern) === 0) {
+        var num = parseInt(id.substring(pattern.length), 10);
+        if (!isNaN(num) && num > maxSeq) maxSeq = num;
+      }
+    });
+  }
   var next = maxSeq + 1;
   props.setProperty(propKey, String(next));
   var nextStr = ('0000' + next).slice(-4);
@@ -1655,6 +2005,7 @@ function createCandidate_(payload, actor) {
   };
 
   appendObjectRow_('Candidates', record);
+  try { CacheService.getScriptCache().put(candCacheKey_(candidateId), CTX_.dash && CTX_.dash !== '*' && dashBookId_(CTX_.dash) ? CTX_.dash : '-', 21600); } catch (cbErr) { /* ignore */ }
   // Drive folder is created lazily on the first upload (keeps registration fast under load)
   logActivity_(candidateId, 'Enquiry Registered', 'New candidate registered via Enquiry Form', actor.name, '', 'Enquiry');
   // E-mails are sent once the student books a counselling slot (see bookCounsellingSlot_).
@@ -1663,9 +2014,7 @@ function createCandidate_(payload, actor) {
 
 function updateCandidate_(payload, actor) {
   if (!payload.CandidateID) throw new Error('CandidateID is required.');
-  var existing = readAllRows_('Candidates').filter(function (c) {
-    return c.CandidateID === payload.CandidateID;
-  })[0];
+  var existing = readRowByKey_('Candidates', 'CandidateID', payload.CandidateID);
   if (!existing) throw new Error('Candidate not found: ' + payload.CandidateID);
 
   // RULE-07 / CAND-07: Never allow OverallStatus to be automatically forced to Completed without explicit user intent
@@ -1691,15 +2040,11 @@ function updateCandidate_(payload, actor) {
 function deleteCandidate_(payload, actor) {
   if (!payload.CandidateID) throw new Error('CandidateID is required.');
   var sheet = getSheet_('Candidates');
-  var rows = readAllRows_('Candidates');
-  for (var i = 0; i < rows.length; i++) {
-    if (rows[i].CandidateID === payload.CandidateID) {
-      sheet.deleteRow(rows[i]._rowIndex);
-      logActivity_(payload.CandidateID, 'Candidate Deleted', 'Candidate record deleted by ' + actor.name + (payload.reason ? ': ' + payload.reason : ''), actor.name, rows[i].OverallStatus, 'Deleted');
-      return { deleted: true, CandidateID: payload.CandidateID };
-    }
-  }
-  throw new Error('Candidate not found.');
+  var row = readRowByKey_('Candidates', 'CandidateID', payload.CandidateID);
+  if (!row) throw new Error('Candidate not found.');
+  sheet.deleteRow(row._rowIndex);
+  logActivity_(payload.CandidateID, 'Candidate Deleted', 'Candidate record deleted by ' + actor.name + (payload.reason ? ': ' + payload.reason : ''), actor.name, row.OverallStatus, 'Deleted');
+  return { deleted: true, CandidateID: payload.CandidateID };
 }
 
 function filterCandidatesByRole_(rows, actor) {
@@ -1764,23 +2109,23 @@ function getCandidates_(payload, actor) {
 
 function getCandidateById_(candidateId, actor) {
   if (!candidateId) throw new Error('candidateId is required.');
-  var candidate = readAllRows_('Candidates').filter(function (c) { return c.CandidateID === candidateId; })[0];
+  var candidate = readRowByKey_('Candidates', 'CandidateID', candidateId);
   if (!candidate) throw new Error('Candidate not found.');
-
+  function mine(sheet) { return readRowsByValue_(sheet, 'CandidateID', candidateId); }
   return {
     candidate: candidate,
-    assessments: readAllRows_('AssessmentAttempts').filter(function (a) { return a.CandidateID === candidateId; }),
-    counselling: readAllRows_('Counselling').filter(function (c) { return c.CandidateID === candidateId; }),
-    followUps: readAllRows_('FollowUps').filter(function (f) { return f.CandidateID === candidateId; }),
-    l1Results: readAllRows_('L1Results').filter(function (r) { return r.CandidateID === candidateId; }),
-    l2Results: readAllRows_('L2Results').filter(function (r) { return r.CandidateID === candidateId; }),
-    offers: readAllRows_('Offers').filter(function (o) { return o.CandidateID === candidateId; }),
-    payments: readAllRows_('Payments').filter(function (p) { return p.CandidateID === candidateId; }),
-    joining: readAllRows_('Joining').filter(function (j) { return j.CandidateID === candidateId; }),
-    training: readAllRows_('Training').filter(function (t) { return t.CandidateID === candidateId; }),
-    trainingProgress: readAllRows_('TrainingMonthlyProgress').filter(function (p) { return p.CandidateID === candidateId; }),
-    documents: readAllRows_('Documents').filter(function (d) { return d.CandidateID === candidateId; }),
-    activityLogs: readAllRows_('ActivityLogs').filter(function (l) { return l.CandidateID === candidateId; })
+    assessments: mine('AssessmentAttempts'),
+    counselling: mine('Counselling'),
+    followUps: mine('FollowUps'),
+    l1Results: mine('L1Results'),
+    l2Results: mine('L2Results'),
+    offers: mine('Offers'),
+    payments: mine('Payments'),
+    joining: mine('Joining'),
+    training: mine('Training'),
+    trainingProgress: mine('TrainingMonthlyProgress'),
+    documents: mine('Documents'),
+    activityLogs: mine('ActivityLogs')
   };
 }
 
@@ -2116,7 +2461,7 @@ function createCounselling_(payload, actor) {
 
   appendObjectRow_('Counselling', rec);
 
-  var cand = readAllRows_('Candidates').filter(function (c) { return c.CandidateID === payload.CandidateID; })[0];
+  var cand = readRowByKey_('Candidates', 'CandidateID', payload.CandidateID);
   if (cand) {
     var nextStage = rec.Outcome === 'Follow-up Required' ? 'Follow-up' : 'Counselling';
     var nextOverall = rec.Outcome === 'Not Interested' || rec.Outcome === 'Rejected' ? 'Rejected' : cand.OverallStatus;
@@ -2296,7 +2641,7 @@ function verifyPayment_(payload, actor) {
 
   if (existing.PaymentType === 'Application Fee') {
     var feeUpdate = { ApplicationFeeStatus: payload.Status, UpdatedBy: actor.name, UpdatedAt: now };
-    var feeCand = readAllRows_('Candidates').filter(function (c) { return c.CandidateID === existing.CandidateID; })[0];
+    var feeCand = readRowByKey_('Candidates', 'CandidateID', existing.CandidateID);
     if (payload.Status === 'Verified' && feeCand && (feeCand.PipelineStage === 'Enquiry' || feeCand.PipelineStage === 'Assessment')) {
       feeUpdate.PipelineStage = 'Counselling';
     }
@@ -2433,7 +2778,7 @@ function confirmCompletion_(payload, actor) {
     ConfirmedBy: actor.name
   });
 
-  var cand = readAllRows_('Candidates').filter(function (c) { return c.CandidateID === payload.CandidateID; })[0];
+  var cand = readRowByKey_('Candidates', 'CandidateID', payload.CandidateID);
   updateObjectRow_('Candidates', 'CandidateID', payload.CandidateID, {
     PipelineStage: 'Deployment',
     TrainingStatus: 'Completed',
@@ -2628,145 +2973,61 @@ function getDocumentFile_(payload) {
  * DASH-04 / RPT-01 to RPT-03: All metrics computed directly from stored Sheets rows.
  */
 
+/** Dashboard numbers are cached for 2 minutes per dashboard + user; any write anywhere invalidates them at once. */
+function cachedStats_(payload, actor) {
+  var cache = CacheService.getScriptCache();
+  var ver = cache.get('stats_ver') || '0';
+  var key = 'st_' + ver + '_' + (CTX_.dash || 'main') + '_' + (actor && (actor.employeeId || actor.role) || '');
+  var raw = cache.get(key);
+  if (raw) { try { return JSON.parse(raw); } catch (e) { /* recompute */ } }
+  var res = getDashboardStats_(payload, actor);
+  try { var json = JSON.stringify(res); if (json.length < 90000) cache.put(key, json, 120); } catch (e2) { /* too big - fine */ }
+  return res;
+}
+
+/**
+ * LEAN dashboard numbers: only the Candidates columns it needs + the Counselling candidate IDs.
+ * (No charts, no activity log, no follow-ups - those made the dashboard slow.)
+ */
 function getDashboardStats_(payload, actor) {
-  var candidates = filterCandidatesByRole_(readAllRows_('Candidates'), actor);
-  var attempts = readAllRows_('AssessmentAttempts');
-  var followUps = getFollowUps_({}, actor);
-  var l1 = readAllRows_('L1Results');
-  var l2 = readAllRows_('L2Results');
-  var offers = readAllRows_('Offers');
-  var payments = readAllRows_('Payments');
-  var joining = readAllRows_('Joining');
-  var training = readAllRows_('Training');
-  var programs = readAllRows_('Programs');
-  var banks = readAllRows_('BankPartners');
-  var activityLogs = readAllRows_('ActivityLogs');
+  var cands = filterCandidatesByRole_(readColumns_('Candidates', [
+    'CandidateID', 'EnquiryDate', 'CreatedAt', 'UpdatedAt', 'TestScore', 'SlotDate', 'SlotTime', 'OverallStatus',
+    'PipelineStage', 'CounselledBy', 'Name', 'Mobile', 'ProgramInterested', 'CounsellorName'
+  ]), actor);
+  var counselled = {};
+  readColumns_('Counselling', ['CandidateID']).forEach(function (r) { counselled[r.CandidateID] = true; });
 
-  var today = nowIso_().slice(0, 10);
-  var sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+  var tz = slotTz_();
+  var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var weekAgo = Utilities.formatDate(new Date(new Date().getTime() - 7 * 86400000), tz, 'yyyy-MM-dd');
+  function day(v) { return String(v || '').slice(0, 10); }
+  function hasTest(c) { return c.TestScore !== '' && c.TestScore !== null && c.TestScore !== undefined; }
 
-  var kpis = {
-    totalEnquiries: candidates.length,
-    newCandidates: candidates.filter(function (c) { return String(c.EnquiryDate) >= sevenDaysAgo; }).length,
-    assessmentsPending: candidates.filter(function (c) { return c.PipelineStage === 'Enquiry' || c.PipelineStage === 'Assessment'; }).length,
-    assessmentQualified: attempts.filter(function (a) { return a.Result === 'Pass'; }).length,
-    counsellingPending: candidates.filter(function (c) { return c.PipelineStage === 'Enquiry' || c.PipelineStage === 'Assessment'; }).length,
-    followUpsDue: followUps.filter(function (f) { return f.Status === 'Pending' && String(f.Date) <= today; }).length,
-    l1Cleared: l1.filter(function (r) { return r.Result === 'Selected'; }).length,
-    l2Cleared: l2.filter(function (r) { return r.Result === 'Selected'; }).length,
-    offersReleased: offers.filter(function (o) { return o.Status === 'Released' || o.Status === 'Accepted'; }).length,
-    paymentPending: payments.filter(function (p) { return p.Status === 'Pending' || p.Status === 'Submitted' || p.Status === 'Under Verification'; }).length,
-    joined: joining.filter(function (j) { return j.Status === 'Joined'; }).length,
-    trainingOngoing: candidates.filter(function (c) { return c.TrainingStatus === 'Ongoing'; }).length,
-    trainingCompleted: candidates.filter(function (c) { return c.TrainingStatus === 'Completed'; }).length,
-    deployed: candidates.filter(function (c) { return c.DeploymentStatus === 'Deployed'; }).length
+  var k = {
+    totalEnquiries: cands.length, newCandidates: 0, testCompleted: 0, testNotCompleted: 0,
+    slotsBooked: 0, counsellingCompleted: 0, counsellingPending: 0
   };
-
-  // Monthly enquiries
-  var monthMap = {};
-  candidates.forEach(function (c) {
-    var m = String(c.EnquiryDate || '').slice(0, 7) || 'Unknown';
-    monthMap[m] = (monthMap[m] || 0) + 1;
-  });
-  var monthlyEnquiries = Object.keys(monthMap).sort().map(function (m) {
-    return { month: m, enquiries: monthMap[m] };
-  });
-
-  // Program-wise
-  var progNameMap = {};
-  programs.forEach(function (p) { progNameMap[p.ProgramCode] = p.Name; });
-  var progMap = {};
-  candidates.forEach(function (c) {
-    var key = progNameMap[c.ProgramCode] || c.ProgramInterested || c.ProgramCode || 'Unassigned';
-    progMap[key] = (progMap[key] || 0) + 1;
-  });
-  var programWise = Object.keys(progMap).map(function (k) {
-    return { name: k, count: progMap[k] };
-  });
-
-  // Bank-wise
-  var bankNameMap = {};
-  banks.forEach(function (b) { bankNameMap[b.BankID] = b.BankName; });
-  var bankMap = {};
-  candidates.forEach(function (c) {
-    if (!c.BankID) return;
-    var name = bankNameMap[c.BankID] || c.BankID;
-    if (!bankMap[name]) bankMap[name] = { bank: name, allocated: 0, deployed: 0 };
-    bankMap[name].allocated++;
-    if (c.DeploymentStatus === 'Deployed') bankMap[name].deployed++;
-  });
-  var bankWise = Object.keys(bankMap).map(function (k) { return bankMap[k]; });
-
-  // Conversion funnel
-  var stageOrder = ['Enquiry', 'Assessment', 'Counselling', 'Follow-up', 'L1', 'L2', 'Offer', 'Payment', 'Joining', 'Training', 'Deployment'];
-  var stageCounts = {};
-  stageOrder.forEach(function (s) { stageCounts[s] = 0; });
-  candidates.forEach(function (c) {
-    if (stageCounts.hasOwnProperty(c.PipelineStage)) stageCounts[c.PipelineStage]++;
-  });
-  var conversionFunnel = stageOrder.map(function (s) {
-    return { stage: s, count: stageCounts[s] };
-  });
-
-  // Assessment pass/fail
-  var assessmentPassFail = [
-    { name: 'Pass', value: attempts.filter(function (a) { return a.Result === 'Pass'; }).length },
-    { name: 'Fail', value: attempts.filter(function (a) { return a.Result === 'Fail'; }).length },
-    { name: 'Pending', value: attempts.filter(function (a) { return a.Result === 'Pending'; }).length }
-  ];
-
-  // Counsellor performance
-  var counMap = {};
-  candidates.forEach(function (c) {
-    var key = c.CounselledBy || 'Unassigned';
-    if (!counMap[key]) counMap[key] = { counsellor: key, total: 0, joined: 0 };
-    counMap[key].total++;
-    if (c.PipelineStage === 'Training' || c.PipelineStage === 'Deployment' || c.OverallStatus === 'Completed') {
-      counMap[key].joined++;
+  var t = { registered: 0, tested: 0, upcoming: 0, visits: [] };
+  cands.forEach(function (c) {
+    var enq = day(c.EnquiryDate) || day(c.CreatedAt);
+    var slot = c.SlotDate ? slotCell_(c.SlotDate, true) : '';
+    if (enq >= weekAgo) k.newCandidates++;
+    if (hasTest(c)) k.testCompleted++; else k.testNotCompleted++;
+    if (slot) k.slotsBooked++;
+    if (counselled[c.CandidateID]) k.counsellingCompleted++;
+    else if (c.OverallStatus !== 'Rejected') k.counsellingPending++;
+    if (enq === today) t.registered++;
+    if (hasTest(c) && day(c.UpdatedAt) === today) t.tested++;
+    if (slot > today) t.upcoming++;
+    if (slot === today) {
+      t.visits.push({
+        CandidateID: c.CandidateID, Name: c.Name, Mobile: c.Mobile, ProgramInterested: c.ProgramInterested,
+        CounsellorName: c.CounsellorName, SlotTime: slotCell_(c.SlotTime, false), TestScore: c.TestScore
+      });
     }
   });
-  var counsellorPerformance = Object.keys(counMap).map(function (k) { return counMap[k]; });
-
-  // Training completion breakdown
-  var trnStatusMap = {};
-  candidates.forEach(function (c) {
-    var st = c.TrainingStatus || 'Not Started';
-    trnStatusMap[st] = (trnStatusMap[st] || 0) + 1;
-  });
-  var trainingCompletion = Object.keys(trnStatusMap).map(function (k) {
-    return { status: k, count: trnStatusMap[k] };
-  });
-
-  // Overall status distribution
-  var overallMap = {};
-  candidates.forEach(function (c) {
-    var st = c.OverallStatus || 'Pending';
-    overallMap[st] = (overallMap[st] || 0) + 1;
-  });
-  var statusDistribution = Object.keys(overallMap).map(function (k) {
-    return { name: k, value: overallMap[k] };
-  });
-
-  // Recent activity
-  var recentLogs = activityLogs.slice().sort(function (a, b) {
-    return String(b.DateTime).localeCompare(String(a.DateTime));
-  }).slice(0, 12);
-
-  return {
-    kpis: kpis,
-    charts: {
-      monthlyEnquiries: monthlyEnquiries,
-      programWise: programWise,
-      bankWise: bankWise,
-      conversionFunnel: conversionFunnel,
-      assessmentPassFail: assessmentPassFail,
-      counsellorPerformance: counsellorPerformance,
-      trainingCompletion: trainingCompletion,
-      statusDistribution: statusDistribution
-    },
-    recentActivity: recentLogs,
-    upcomingFollowUps: followUps.filter(function (f) { return f.Status === 'Pending'; }).slice(0, 8)
-  };
+  t.visits.sort(function (a, b) { return String(a.SlotTime).localeCompare(String(b.SlotTime)); });
+  return { kpis: k, today: t, generatedAt: nowIso_() };
 }
 
 function getReports_(payload, actor) {
@@ -2988,7 +3249,7 @@ function stripReportCols_(rows) {
  * It is safe to re-run: it only ADDS missing columns / tabs / seed rows and never deletes anything.
  */
 
-var HTD_SEED_ = {"dashboards":[{"DashboardCode":"BFSI-01","DashboardName":"Banking and Finance Jobs","FullFlow":true,"Active":true},{"DashboardCode":"APTM-02","DashboardName":"Internship and Placements","FullFlow":false,"Active":true},{"DashboardCode":"ITTM-03","DashboardName":"IT Training","FullFlow":false,"Active":true},{"DashboardCode":"AFTT-04","DashboardName":"Accounts and Finance Training","FullFlow":false,"Active":true},{"DashboardCode":"OEPS-05","DashboardName":"Overseas Online Education & Placement","FullFlow":false,"Active":true},{"DashboardCode":"CEA-06","DashboardName":"Competitive Exams","FullFlow":false,"Active":true},{"DashboardCode":"EES-07","DashboardName":"English & Entrepreneurship Skill","FullFlow":false,"Active":true}],"programs":[{"ProgramCode":"BFSI-01-01","Name":"Axis Bank Young Bankers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-02","Name":"Axis Bank Retail Lending Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-03","Name":"Axis Bank Operations Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-04","Name":"HDFC Future Banker Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-05","Name":"Kotak NextGen Bankers 2.0","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-06","Name":"Kotak Accelerate Operations Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-07","Name":"IDFC FIRST Emerging Bankers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-08","Name":"IDFC FIRST Bank Elevate Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-09","Name":"Bandhan Bank","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-10","Name":"DCB Bank Launchpad Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-11","Name":"RBL Bank Branch Manager Leadership Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-12","Name":"Mahindra Finance Prarambh Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-13","Name":"Grihum Housing Finance","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-14","Name":"Aditya Birla Capital","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-15","Name":"HDFC Life Smart Achievers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-16","Name":"Care Health Insurance Online Sales Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-17","Name":"TATA AIG Young Achievers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"APTM-02-01","Name":"30 Working Days","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-02","Name":"60 Working Days","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-03","Name":"90 Working Days","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-04","Name":"Placements Support","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"ITTM-03-01","Name":"Data Analytics","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-02","Name":"Data Science","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-03","Name":"Data Engineering","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-04","Name":"GenAI / Agentic AI","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-05","Name":"DevOps","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-06","Name":"Full Stack with Java","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-07","Name":"Full Stack with Python","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-08","Name":"IoT","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-09","Name":"Embedded Systems","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"AFTT-04-01","Name":"CSBA – Certificate in SAP FICO Business Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-02","Name":"PGDFAP – PG Diploma in Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-03","Name":"ADFAP – Advanced Diploma in Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-04","Name":"DFAP – Diploma in Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-05","Name":"CTFAP – Certificate in Tally Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-06","Name":"Tally Fundamentals & Basic of Accounting","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-07","Name":"Inventory with Goods & Service Tax","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-08","Name":"GST on Services, Order Processing, TDS & TCS","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-09","Name":"Budget, Import Export, SEZ, Job Work on GST & E-Way Bill","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-10","Name":"Payroll Accounting, PF & ESI","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-11","Name":"E-Filing with e-Filing Server","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-12","Name":"Advanced MS Excel","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-13","Name":"Microsoft Office","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-14","Name":"SAP FICO","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"OEPS-05-01","Name":"B.Com","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-02","Name":"BBA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-03","Name":"BCA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-04","Name":"M.Com","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-05","Name":"MBA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-06","Name":"MCA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-07","Name":"Japan Placements","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-08","Name":"Dubai Placements","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-09","Name":"Germany Placements","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"CEA-06-01","Name":"NMAT SNAP 2026","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-02","Name":"CAT 2027 Full Course","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-03","Name":"CAT 2027 + IIMABC Batch","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-04","Name":"CAT 2027 + Books","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-05","Name":"CAT 2027 PRO","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-06","Name":"IPMAT 2027","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-07","Name":"IPMAT 2028","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-08","Name":"IAS Foundation Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-09","Name":"KAS Foundation Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"EES-07-01","Name":"Basic English for Beginners","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-02","Name":"Communicative English Skills for Kids","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-03","Name":"Certified Professional in Communicative English – Level 1","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-04","Name":"Certified Professional in Communicative English – Level 2","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-05","Name":"IELTS","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-06","Name":"Diploma in Entrepreneurship Development","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-07","Name":"Certified Professional in Entrepreneurship","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-08","Name":"Diploma in Career Counselling & Guidance","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-09","Name":"Certificate in Online Teaching Skills","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-10","Name":"Certificate in Leadership Skills","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-11","Name":"Certificate in Risk Management","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-12","Name":"Certificate in Change Management","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-13","Name":"Certificate in Project Management Professional","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-14","Name":"Certificate in Time Management Skills","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-15","Name":"Certificate in Personality Development","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true}],"domains":[{"DashboardCode":"APTM-02","Value":"Data Analytics"},{"DashboardCode":"APTM-02","Value":"Data Science"},{"DashboardCode":"APTM-02","Value":"Data Engineering"},{"DashboardCode":"APTM-02","Value":"GenAI / Agentic AI"},{"DashboardCode":"APTM-02","Value":"DevOps"},{"DashboardCode":"APTM-02","Value":"Full Stack with Java"},{"DashboardCode":"APTM-02","Value":"Full Stack with Python"},{"DashboardCode":"APTM-02","Value":"IoT"},{"DashboardCode":"APTM-02","Value":"Embedded Systems"},{"DashboardCode":"APTM-02","Value":"Other"}],"streams":["Commerce","Management / Business Administration","Computer Science / IT","Engineering","Science (PCM / PCB)","Arts / Humanities","Economics","Finance / Banking","Accounting","Law","Other"],"colleges":["Christ (Deemed to be University), Bengaluru","St. Joseph's University, Bengaluru","Mount Carmel College, Bengaluru","Jain (Deemed-to-be University), Bengaluru","Bangalore University","Bengaluru City University","Bengaluru North University","University of Mysore","Mangalore University","Karnatak University, Dharwad","Kuvempu University","Tumkur University","Davangere University","Visvesvaraya Technological University (VTU)","RV College of Engineering, Bengaluru","BMS College of Engineering, Bengaluru","PES University, Bengaluru","M S Ramaiah Institute of Technology, Bengaluru","Dayananda Sagar College of Engineering, Bengaluru","Bangalore Institute of Technology","Reva University, Bengaluru","Presidency University, Bengaluru","CMR University, Bengaluru","Alliance University, Bengaluru","Garden City University, Bengaluru","Kristu Jayanti College, Bengaluru","St. Francis College, Bengaluru","Surana College, Bengaluru","Vijaya College, Bengaluru","National College, Jayanagar, Bengaluru","MES College of Arts, Commerce & Science, Bengaluru","Jyoti Nivas College, Bengaluru","Bishop Cotton Women's Christian College, Bengaluru","Seshadripuram College, Bengaluru","Sri Bhagawan Mahaveer Jain College, Bengaluru","Indian Institute of Science (IISc), Bengaluru","IIM Bangalore","IIIT Bangalore","NMKRV College for Women, Bengaluru","Acharya Institute of Technology, Bengaluru","JSS Science and Technology University, Mysuru","NIE Mysuru","SDM College, Ujire","St. Aloysius College, Mangaluru","NITK Surathkal","Manipal Academy of Higher Education","University of Delhi","Delhi Technological University","Jawaharlal Nehru University","Shri Ram College of Commerce, Delhi","Hindu College, Delhi","Hansraj College, Delhi","Lady Shri Ram College, Delhi","IIT Delhi","IIT Bombay","IIT Madras","IIT Kanpur","IIT Kharagpur","University of Mumbai","St. Xavier's College, Mumbai","H.R. College of Commerce & Economics, Mumbai","NMIMS, Mumbai","Symbiosis International University, Pune","Savitribai Phule Pune University","Fergusson College, Pune","MIT World Peace University, Pune","Anna University, Chennai","University of Madras","Loyola College, Chennai","Madras Christian College","SRM Institute of Science and Technology","VIT Vellore","SASTRA University","PSG College of Technology, Coimbatore","Amrita Vishwa Vidyapeetham","Osmania University, Hyderabad","JNTU Hyderabad","University of Hyderabad","Andhra University","Sri Venkateswara University, Tirupati","Acharya Nagarjuna University","Kakatiya University","University of Kerala","Mahatma Gandhi University, Kottayam","Cochin University of Science and Technology","University of Calicut","Calcutta University","Presidency University, Kolkata","Jadavpur University","Gujarat University","MS University of Baroda","University of Rajasthan","Banaras Hindu University","Aligarh Muslim University","University of Lucknow","Amity University, Noida","Chandigarh University","Lovely Professional University","Panjab University, Chandigarh","Delhi University – School of Open Learning","IGNOU","Karnataka State Open University","Government First Grade College","Government Arts and Science College"]};
+var HTD_SEED_ = {"dashboards":[{"DashboardCode":"BFSI-01","DashboardName":"Banking and Finance Jobs","FullFlow":true,"Active":true},{"DashboardCode":"APTM-02","DashboardName":"Internship and Placements","FullFlow":false,"Active":true},{"DashboardCode":"ITTM-03","DashboardName":"IT Training","FullFlow":false,"Active":true},{"DashboardCode":"AFTT-04","DashboardName":"Accounts and Taxation Training","FullFlow":false,"Active":true},{"DashboardCode":"OEPS-05","DashboardName":"Overseas and Online Education","FullFlow":false,"Active":true},{"DashboardCode":"CEA-06","DashboardName":"Competitive Exam Coaching","FullFlow":false,"Active":true},{"DashboardCode":"EES-07","DashboardName":"Employability and English Skill","FullFlow":false,"Active":true}],"programs":[{"ProgramCode":"BFSI-01-01","Name":"Axis Bank Young Bankers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-02","Name":"Axis Bank Retail Lending Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-03","Name":"Axis Bank Operations Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-04","Name":"HDFC Future Banker Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-05","Name":"Kotak NextGen Bankers 2.0","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-06","Name":"Kotak Accelerate Operations Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-07","Name":"IDFC FIRST Emerging Bankers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-08","Name":"IDFC FIRST Bank Elevate Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-09","Name":"Bandhan Bank","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-10","Name":"DCB Bank Launchpad Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-11","Name":"RBL Bank Branch Manager Leadership Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-12","Name":"Mahindra Finance Prarambh Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-13","Name":"Grihum Housing Finance","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-14","Name":"Aditya Birla Capital","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-15","Name":"HDFC Life Smart Achievers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-16","Name":"Care Health Insurance Online Sales Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-17","Name":"TATA AIG Young Achievers Program","Description":"","Duration":"4 Months","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":4,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"BFSI-01-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"BFSI-01","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"APTM-02-01","Name":"30 Working Days","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-02","Name":"60 Working Days","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-03","Name":"90 Working Days","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-04","Name":"Placements Support","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"APTM-02-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"APTM-02","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"ITTM-03-01","Name":"Data Analytics","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-02","Name":"Data Science","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-03","Name":"Data Engineering","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-04","Name":"GenAI / Agentic AI","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-05","Name":"DevOps","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-06","Name":"Full Stack with Java","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-07","Name":"Full Stack with Python","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-08","Name":"IoT","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-09","Name":"Embedded Systems","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"ITTM-03-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"ITTM-03","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"AFTT-04-01","Name":"CSBA – Certificate in SAP FICO Business Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-02","Name":"PGDFAP – PG Diploma in Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-03","Name":"ADFAP – Advanced Diploma in Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-04","Name":"DFAP – Diploma in Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-05","Name":"CTFAP – Certificate in Tally Financial Accounting Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-06","Name":"Tally Fundamentals & Basic of Accounting","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-07","Name":"Inventory with Goods & Service Tax","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-08","Name":"GST on Services, Order Processing, TDS & TCS","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-09","Name":"Budget, Import Export, SEZ, Job Work on GST & E-Way Bill","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-10","Name":"Payroll Accounting, PF & ESI","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-11","Name":"E-Filing with e-Filing Server","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-12","Name":"Advanced MS Excel","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-13","Name":"Microsoft Office","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-14","Name":"SAP FICO","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"AFTT-04-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"AFTT-04","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"OEPS-05-01","Name":"B.Com","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-02","Name":"BBA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-03","Name":"BCA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-04","Name":"M.Com","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-05","Name":"MBA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-06","Name":"MCA","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-07","Name":"Japan Placements","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-08","Name":"Dubai Placements","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-09","Name":"Germany Placements","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"OEPS-05-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"OEPS-05","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"CEA-06-01","Name":"NMAT SNAP 2026","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-02","Name":"CAT 2027 Full Course","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-03","Name":"CAT 2027 + IIMABC Batch","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-04","Name":"CAT 2027 + Books","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-05","Name":"CAT 2027 PRO","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-06","Name":"IPMAT 2027","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-07","Name":"IPMAT 2028","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-08","Name":"IAS Foundation Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-09","Name":"KAS Foundation Program","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"CEA-06-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"CEA-06","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true},{"ProgramCode":"EES-07-01","Name":"Basic English for Beginners","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-02","Name":"Communicative English Skills for Kids","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-03","Name":"Certified Professional in Communicative English – Level 1","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-04","Name":"Certified Professional in Communicative English – Level 2","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-05","Name":"IELTS","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-06","Name":"Diploma in Entrepreneurship Development","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-07","Name":"Certified Professional in Entrepreneurship","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-08","Name":"Diploma in Career Counselling & Guidance","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-09","Name":"Certificate in Online Teaching Skills","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-10","Name":"Certificate in Leadership Skills","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-11","Name":"Certificate in Risk Management","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-12","Name":"Certificate in Change Management","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-13","Name":"Certificate in Project Management Professional","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-14","Name":"Certificate in Time Management Skills","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-15","Name":"Certificate in Personality Development","Description":"","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":false},{"ProgramCode":"EES-07-OTH","Name":"Other (please specify)","Description":"Course / domain not listed above","Duration":"","Eligibility":"","AssessmentRequired":true,"TrainingDurationMonths":0,"Active":true,"DashboardCode":"EES-07","CounsellorID":"","CounsellorName":"","ApplicationFee":0,"ProgramFee":0,"IsOther":true}],"domains":[{"DashboardCode":"APTM-02","Value":"Data Analytics"},{"DashboardCode":"APTM-02","Value":"Data Science"},{"DashboardCode":"APTM-02","Value":"Data Engineering"},{"DashboardCode":"APTM-02","Value":"GenAI / Agentic AI"},{"DashboardCode":"APTM-02","Value":"DevOps"},{"DashboardCode":"APTM-02","Value":"Full Stack with Java"},{"DashboardCode":"APTM-02","Value":"Full Stack with Python"},{"DashboardCode":"APTM-02","Value":"IoT"},{"DashboardCode":"APTM-02","Value":"Embedded Systems"},{"DashboardCode":"APTM-02","Value":"Other"}],"streams":["Commerce","Management / Business Administration","Computer Science / IT","Engineering","Science (PCM / PCB)","Arts / Humanities","Economics","Finance / Banking","Accounting","Law","Other"],"colleges":["Christ (Deemed to be University), Bengaluru","St. Joseph's University, Bengaluru","Mount Carmel College, Bengaluru","Jain (Deemed-to-be University), Bengaluru","Bangalore University","Bengaluru City University","Bengaluru North University","University of Mysore","Mangalore University","Karnatak University, Dharwad","Kuvempu University","Tumkur University","Davangere University","Visvesvaraya Technological University (VTU)","RV College of Engineering, Bengaluru","BMS College of Engineering, Bengaluru","PES University, Bengaluru","M S Ramaiah Institute of Technology, Bengaluru","Dayananda Sagar College of Engineering, Bengaluru","Bangalore Institute of Technology","Reva University, Bengaluru","Presidency University, Bengaluru","CMR University, Bengaluru","Alliance University, Bengaluru","Garden City University, Bengaluru","Kristu Jayanti College, Bengaluru","St. Francis College, Bengaluru","Surana College, Bengaluru","Vijaya College, Bengaluru","National College, Jayanagar, Bengaluru","MES College of Arts, Commerce & Science, Bengaluru","Jyoti Nivas College, Bengaluru","Bishop Cotton Women's Christian College, Bengaluru","Seshadripuram College, Bengaluru","Sri Bhagawan Mahaveer Jain College, Bengaluru","Indian Institute of Science (IISc), Bengaluru","IIM Bangalore","IIIT Bangalore","NMKRV College for Women, Bengaluru","Acharya Institute of Technology, Bengaluru","JSS Science and Technology University, Mysuru","NIE Mysuru","SDM College, Ujire","St. Aloysius College, Mangaluru","NITK Surathkal","Manipal Academy of Higher Education","University of Delhi","Delhi Technological University","Jawaharlal Nehru University","Shri Ram College of Commerce, Delhi","Hindu College, Delhi","Hansraj College, Delhi","Lady Shri Ram College, Delhi","IIT Delhi","IIT Bombay","IIT Madras","IIT Kanpur","IIT Kharagpur","University of Mumbai","St. Xavier's College, Mumbai","H.R. College of Commerce & Economics, Mumbai","NMIMS, Mumbai","Symbiosis International University, Pune","Savitribai Phule Pune University","Fergusson College, Pune","MIT World Peace University, Pune","Anna University, Chennai","University of Madras","Loyola College, Chennai","Madras Christian College","SRM Institute of Science and Technology","VIT Vellore","SASTRA University","PSG College of Technology, Coimbatore","Amrita Vishwa Vidyapeetham","Osmania University, Hyderabad","JNTU Hyderabad","University of Hyderabad","Andhra University","Sri Venkateswara University, Tirupati","Acharya Nagarjuna University","Kakatiya University","University of Kerala","Mahatma Gandhi University, Kottayam","Cochin University of Science and Technology","University of Calicut","Calcutta University","Presidency University, Kolkata","Jadavpur University","Gujarat University","MS University of Baroda","University of Rajasthan","Banaras Hindu University","Aligarh Muslim University","University of Lucknow","Amity University, Noida","Chandigarh University","Lovely Professional University","Panjab University, Chandigarh","Delhi University – School of Open Learning","IGNOU","Karnataka State Open University","Government First Grade College","Government Arts and Science College"]};
 
 var STUDENT_DOC_CATEGORIES = ['Candidate Photo', 'Aadhaar Card', 'PAN Card', 'Degree Marks Card', 'Other Document'];
 var STUDENT_DOC_URL_FIELD = {
@@ -3062,14 +3323,12 @@ function ensureDefaultSettings_() {
     ['SEND_COUNSELLOR_EMAIL', 'true', 'E-mail the program counsellor when a student registers / finishes the test'],
     ['SEND_STUDENT_EMAIL', 'true', 'Send a confirmation e-mail to the student'],
     ['DEFAULT_COUNSELLOR_EMAIL', '', 'Fallback e-mail when a program has no counsellor assigned (blank = script owner)'],
-    ['ERP_URL', 'https://disciplesindia.com/#/login', 'Public URL of the ERP (used for the button in e-mails), e.g. https://disciplesindia.com/#/login'],
+    ['ERP_URL', 'https://enquiry.disciplesindia.com/#/login', 'Public URL of the ERP (used for the button in e-mails), e.g. https://enquiry.disciplesindia.com/#/login'],
     ['MAIL_SENDER_NAME', 'Disciples Corporate School', 'Display name used in outgoing e-mails'],
     ['MAIL_REPLY_TO', '', 'Reply-To address for student e-mails (blank = script owner)'],
-    ['SLOT_START', '10:00', 'Counselling day start (24h)'],
-    ['SLOT_END', '16:00', 'Counselling day end (24h)'],
+    ['SLOT_TIMES', DEFAULT_SLOT_TIMES, 'Bookable 1-hour slots as start-end (24h), comma separated. 13:00-14:00 lunch break is NOT bookable'],
     ['SLOT_LUNCH_START', '13:00', 'Lunch break start - no slots'],
     ['SLOT_LUNCH_END', '14:00', 'Lunch break end'],
-    ['SLOT_MINUTES', '30', 'Length of one counselling slot in minutes'],
     ['SLOT_CAPACITY', '2', 'Students per slot per counsellor'],
     ['SLOT_DAYS', '7', 'Working days offered for booking (Sundays closed)'],
     ['SLOT_LEAD_MINUTES', '30', 'Minimum notice in minutes: a slot today must start this long after the current time'],
@@ -3086,13 +3345,31 @@ function ensureDefaultSettings_() {
 
 // ------------------------- Dashboards / Forms / Lists -------------------------
 
+/** Old dashboard names -> current names. Applied automatically (once) to the Dashboards tab, so no manual edit is needed. */
+var DASHBOARD_RENAMES = {
+  'AFTT-04': ['Accounts and Finance Training', 'Accounts and Taxation Training'],
+  'CEA-06': ['Competitive Exams', 'Competitive Exam Coaching'],
+  'EES-07': ['English & Entrepreneurship Skill', 'Employability and English Skill'],
+  'OEPS-05': ['Overseas Online Education & Placement', 'Overseas and Online Education']
+};
+
 function getDashboards_() {
+  var bookLabel = {}, nBooks = 0;
   return readAllRows_('Dashboards').map(function (d) {
+    var bid = dashBookId_(d.DashboardCode) || 'main';
+    if (!bookLabel[bid]) bookLabel[bid] = bid === 'main' ? 'main' : 'b' + (++nBooks);
+    d._book = bookLabel[bid];
+    var ren = DASHBOARD_RENAMES[d.DashboardCode];
+    if (ren && String(d.DashboardName).trim() === ren[0]) {
+      d.DashboardName = ren[1];
+      try { updateObjectRow_('Dashboards', 'DashboardCode', d.DashboardCode, { DashboardName: ren[1] }); } catch (e) { Logger.log('Dashboard rename: ' + e); }
+    }
     return {
       DashboardCode: d.DashboardCode,
       DashboardName: d.DashboardName,
       FullFlow: String(d.FullFlow).toLowerCase() === 'true',
-      Active: String(d.Active).toLowerCase() !== 'false'
+      Active: String(d.Active).toLowerCase() !== 'false',
+      Book: d._book
     };
   });
 }
@@ -3273,8 +3550,26 @@ function htmlEscape_(v) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function emailLayout_(heading, intro, rows, buttonLabel, buttonUrl, footerNote) {
-  var org = htmlEscape_(getSettingsMap_().MAIL_SENDER_NAME || APP_CONFIG.ORGANIZATION_NAME);
+var MAIL_ADDRESS_DEFAULT = "Disciples Corporate School\n#3444, 'Karma Koushalya Bhavan', Service Road, Opp. Attiguppe Metro Station, 2nd Stage Vijaynagar, Bengaluru - 560040.";
+var MAIL_LOGO_DEFAULT = 'https://enquiry.disciplesindia.com/assets/dcs-wordmark.png';
+
+/** Counsellor line shown in every e-mail: name, mobile number and e-mail of the counsellor of the candidate's program. */
+function counsellorBlock_(counsellor) {
+  if (!counsellor || (!counsellor.Name && !counsellor.Phone)) return '';
+  var bits = [];
+  if (counsellor.Phone) bits.push('<a href="tel:' + htmlEscape_(String(counsellor.Phone).replace(/[^\d+]/g, '')) + '" style="color:#0f2a52;text-decoration:none;font-weight:700">' + htmlEscape_(counsellor.Phone) + '</a>');
+  if (counsellor.Email) bits.push('<a href="mailto:' + htmlEscape_(counsellor.Email) + '" style="color:#0f2a52;text-decoration:none">' + htmlEscape_(counsellor.Email) + '</a>');
+  return '<div style="margin-top:18px;padding:12px 14px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;font-size:13px;color:#334155;line-height:1.6">' +
+    '<div style="font-size:11px;color:#9a3412;font-weight:700;text-transform:uppercase;letter-spacing:.04em">Your counsellor</div>' +
+    '<div style="font-weight:700;color:#0f172a">' + htmlEscape_(counsellor.Name || 'Disciples Corporate School') + '</div>' +
+    (bits.length ? '<div>' + bits.join(' &nbsp;|&nbsp; ') + '</div>' : '') + '</div>';
+}
+
+function emailLayout_(heading, intro, rows, buttonLabel, buttonUrl, footerNote, counsellor) {
+  var settings = getSettingsMap_();
+  var org = htmlEscape_(settings.MAIL_SENDER_NAME || APP_CONFIG.ORGANIZATION_NAME);
+  var logo = htmlEscape_(settings.MAIL_LOGO_URL || MAIL_LOGO_DEFAULT);
+  var address = htmlEscape_(settings.MAIL_ADDRESS || MAIL_ADDRESS_DEFAULT).replace(/\n/g, '<br>');
   var tr = rows.map(function (r) {
     return '<tr><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#64748b;font-size:13px;width:38%">' + htmlEscape_(r[0]) +
       '</td><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#0f172a;font-size:13px;font-weight:600">' + htmlEscape_(r[1] || '—') + '</td></tr>';
@@ -3284,14 +3579,15 @@ function emailLayout_(heading, intro, rows, buttonLabel, buttonUrl, footerNote) 
     : '';
   return '<div style="background:#f1f5f9;padding:24px 12px;font-family:Segoe UI,Arial,sans-serif">' +
     '<div style="max-width:620px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">' +
-    '<div style="background:#0f2a52;padding:18px 24px"><div style="color:#ffffff;font-size:17px;font-weight:700">' + org + '</div>' +
-    '<div style="color:#fbbf24;font-size:12px;margin-top:2px">Candidate Management ERP</div></div>' +
+    '<div style="background:#ffffff;padding:16px 24px;border-bottom:3px solid #ea580c"><img src="' + logo + '" alt="' + org + '" width="300" style="display:block;max-width:100%;height:auto;border:0"></div>' +
     '<div style="padding:24px"><h2 style="margin:0 0 10px;color:#0f172a;font-size:18px">' + htmlEscape_(heading) + '</h2>' +
     '<p style="margin:0 0 16px;color:#334155;font-size:14px;line-height:1.55">' + intro + '</p>' +
     '<table style="width:100%;border-collapse:collapse;border:1px solid #e5e7eb;border-radius:8px">' + tr + '</table>' + btn +
+    counsellorBlock_(counsellor) +
     (footerNote ? '<p style="margin:18px 0 0;color:#64748b;font-size:12px;line-height:1.5">' + footerNote + '</p>' : '') +
-    '</div><div style="background:#f8fafc;padding:12px 24px;color:#94a3b8;font-size:11px">This is an automated message from the ' + org + ' ERP. Please do not share candidate details outside the team.</div>' +
-    '</div></div>';
+    '</div><div style="background:#0f2a52;padding:14px 24px;color:#cbd5e1;font-size:12px;line-height:1.6">' +
+    '<div style="color:#ffffff;font-weight:700;font-size:13px">' + address.split('<br>')[0] + '</div>' + address.split('<br>').slice(1).join('<br>') +
+    '</div></div></div>';
 }
 
 function counsellorEmailFor_(counsellor) {
@@ -3325,7 +3621,8 @@ function notifyCounsellorNewRegistration_(cand, program, counsellor) {
     ],
     'Open candidate in ERP',
     settings.ERP_URL || '',
-    'Test result and uploaded documents will appear on the candidate profile once the student completes the next steps.'
+    'Test result and uploaded documents will appear on the candidate profile once the student completes the next steps.',
+    counsellor
   );
   sendMail_({
     to: to,
@@ -3356,7 +3653,8 @@ function notifyCounsellorTestResult_(cand, test) {
     ],
     'Open candidate in ERP',
     settings.ERP_URL || '',
-    ''
+    '',
+    info.counsellor
   );
   sendMail_({
     to: to,
@@ -3378,11 +3676,12 @@ function sendStudentConfirmation_(cand, counsellor) {
     [
       ['Candidate ID', cand.CandidateID],
       ['Program', cand.ProgramInterested],
-      ['Your counsellor', counsellor && counsellor.Name ? counsellor.Name : 'Will be assigned shortly']
+      ['Counselling', 'Our counsellor will contact you shortly']
     ],
     '',
     '',
-    'If you did not register, please ignore this message.'
+    'If you did not register, please ignore this message.',
+    counsellor
   );
   var opts = {
     to: cand.Email,
@@ -3416,13 +3715,21 @@ function slotTime_(v, fallback) {
   return m ? slotPad_(Number(m[1])) + ':' + m[2] : fallback;
 }
 
+/** One-hour counselling slots. 13:00-14:00 is the lunch break (no booking). Edit Settings > SLOT_TIMES to change (start-end, comma separated, 24h). */
+var DEFAULT_SLOT_TIMES = '10:00-11:00,11:00-12:00,12:00-13:00,14:00-15:00,15:00-16:00,16:00-17:00,18:00-19:00,19:00-20:00';
+
 function slotSettings_() {
   var m = getSettingsMap_();
   function num(k, d) { var v = Number(m[k]); return isNaN(v) || !v ? d : v; }
+  var list = String(m.SLOT_TIMES || DEFAULT_SLOT_TIMES).split(',').map(function (x) {
+    var p = x.split('-');
+    var st = slotTime_(p[0], ''), en = slotTime_(p[1], '');
+    return st && en ? { start: st, end: en } : null;
+  }).filter(Boolean);
   return {
-    start: slotTime_(m.SLOT_START, '10:00'), end: slotTime_(m.SLOT_END, '16:00'),
+    slots: list,
     lunchStart: slotTime_(m.SLOT_LUNCH_START, '13:00'), lunchEnd: slotTime_(m.SLOT_LUNCH_END, '14:00'),
-    minutes: num('SLOT_MINUTES', 30), capacity: num('SLOT_CAPACITY', 2), days: num('SLOT_DAYS', 7),
+    capacity: num('SLOT_CAPACITY', 2), days: num('SLOT_DAYS', 7),
     lead: m.SLOT_LEAD_MINUTES === undefined || m.SLOT_LEAD_MINUTES === '' || isNaN(Number(m.SLOT_LEAD_MINUTES)) ? 30 : Number(m.SLOT_LEAD_MINUTES)
   };
 }
@@ -3462,11 +3769,12 @@ function buildSlotDays_(cfg, counsellorId, excludeCandidateId) {
       counts[k] = (counts[k] || 0) + 1;
     }
   });
+  var endOf = {};
   var times = [];
-  for (var t = slotToMin_(cfg.start); t + cfg.minutes <= slotToMin_(cfg.end); t += cfg.minutes) {
-    var lunch = t < slotToMin_(cfg.lunchEnd) && t + cfg.minutes > slotToMin_(cfg.lunchStart);
-    if (!lunch) times.push(slotHHMM_(t));
-  }
+  cfg.slots.forEach(function (sl) {
+    var lunch = slotToMin_(sl.start) < slotToMin_(cfg.lunchEnd) && slotToMin_(sl.end) > slotToMin_(cfg.lunchStart);
+    if (!lunch) { times.push(sl.start); endOf[sl.start] = sl.end; }
+  });
   var now = new Date();
   var tz = slotTz_();
   var nowMin = Number(Utilities.formatDate(now, tz, 'H')) * 60 + Number(Utilities.formatDate(now, tz, 'm'));
@@ -3480,7 +3788,7 @@ function buildSlotDays_(cfg, counsellorId, excludeCandidateId) {
     var slots = times.filter(function (tm) { return i > 0 || slotToMin_(tm) >= nowMin + lead; }).map(function (tm) {
       var used = counts[date + '|' + tm] || 0;
       // No capacity limit: students may choose any time; 'booked' only tells staff how many are coming.
-      return { time: tm, booked: used, available: true };
+      return { time: tm, end: endOf[tm], booked: used, available: true };
     });
     if (slots.length) days.push({ date: date, slots: slots });
   }
@@ -3546,8 +3854,11 @@ function slotPretty_(date, time) {
   var pp = String(date).split('-');
   var d = new Date(Number(pp[0]), Number(pp[1]) - 1, Number(pp[2]), 12, 0, 0); // noon avoids any day shift
   var day = Utilities.formatDate(d, Session.getScriptTimeZone(), 'EEE, dd MMM yyyy');
-  var h = Number(time.split(':')[0]), m = time.split(':')[1];
-  return day + ', ' + (((h + 11) % 12) + 1) + ':' + m + ' ' + (h >= 12 ? 'PM' : 'AM');
+  function ap(hhmm) { var h = Number(hhmm.split(':')[0]), m = hhmm.split(':')[1]; return (((h + 11) % 12) + 1) + ':' + m + ' ' + (h >= 12 ? 'PM' : 'AM'); }
+  var end = '';
+  slotSettings_().slots.forEach(function (sl) { if (sl.start === time) end = sl.end; });
+  if (!end) end = slotHHMM_(slotToMin_(time) + 60);
+  return day + ', ' + ap(time) + ' - ' + ap(end);
 }
 
 function notifyCounsellorBooking_(cand, counsellor, test, date, time) {
@@ -3575,7 +3886,8 @@ function notifyCounsellorBooking_(cand, counsellor, test, date, time) {
     ],
     'Open candidate in ERP',
     settings.ERP_URL || '',
-    'Status: waiting for counselling. Update the follow-up in the ERP after the session.'
+    'Status: waiting for counselling. Update the follow-up in the ERP after the session.',
+    counsellor
   );
   sendMail_({
     to: to,
@@ -3597,11 +3909,11 @@ function sendStudentBooking_(cand, counsellor, test, date, time) {
       ['Candidate ID', cand.CandidateID],
       ['Employability score', test ? test.Percentage + ' / 100' : '-'],
       ['Counselling slot', slotPretty_(date, time)],
-      ['Your counsellor', counsellor && counsellor.Name ? counsellor.Name : 'Will be assigned shortly'],
       ['Program', cand.ProgramInterested]
     ],
     '', '',
-    'Please be available on time. If you need to change the slot, contact the counsellor.'
+    'Please be available on time. If you need to change the slot, call your counsellor on the number above.',
+    counsellor
   );
   var opts = { to: cand.Email, subject: 'Counselling confirmed - ' + slotPretty_(date, time) + ' (' + cand.CandidateID + ')', htmlBody: html, name: settings.MAIL_SENDER_NAME || APP_CONFIG.ORGANIZATION_NAME };
   if (settings.MAIL_REPLY_TO) opts.replyTo = settings.MAIL_REPLY_TO;

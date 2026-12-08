@@ -21,6 +21,9 @@ export const ROLE_LIST = [
 /** Counsellor and Employee are one role in the UI. */
 export const roleLabel = (r) => (r === ROLES.COUNSELLOR || r === ROLES.EMPLOYEE ? 'Counsellor / Trainee' : r);
 
+/** Screen label of a pipeline stage. The stored value stays 'Assessment' (set when the free employability test is submitted). */
+export const stageLabel = (s) => (s === 'Assessment' ? 'Employability Test Done' : s);
+
 export const PIPELINE_STAGES = [
   'Enquiry',
   'Assessment',
@@ -163,7 +166,7 @@ export const ALL_MODULES = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'candidates', label: 'Candidates' },
   { key: 'enquiries', label: 'Enquiries' },
-  { key: 'assessments', label: 'Assessments' },
+  { key: 'assessments', label: 'Employability Test' },
   { key: 'questions', label: 'Question Bank' },
   { key: 'counselling', label: 'Counselling' },
   { key: 'followUps', label: 'Follow-ups' },

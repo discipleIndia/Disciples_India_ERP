@@ -328,7 +328,7 @@ export function ProgramsPage() {
               </label>
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={Boolean(form.AssessmentRequired)} onChange={(e) => setForm((f) => ({ ...f, AssessmentRequired: e.target.checked }))} />
-                <span>Assessment Required</span>
+                <span>Employability Test Required</span>
               </label>
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={String(form.Active) !== 'false'} onChange={(e) => setForm((f) => ({ ...f, Active: e.target.checked }))} />

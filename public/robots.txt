@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /#/dashboard
 
-Sitemap: https://disciplesindia.com/sitemap.xml
+Sitemap: https://enquiry.disciplesindia.com/sitemap.xml

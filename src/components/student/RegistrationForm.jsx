@@ -8,7 +8,7 @@ import { HIGHEST_QUALIFICATIONS } from '../../config/seedData';
 import { sanitizeDigits, toLocalDateString } from '../../utils/helpers';
 import { PhotoCapture } from './PhotoCapture';
 import { SlotPicker } from './SlotBooking';
-import { slotLabel } from '../../utils/slots';
+import { slotRangeLabel } from '../../utils/slots';
 import { SearchableSelect, OTHER_VALUE } from './SearchableSelect';
 
 const isValidIndianMobile = (val) => /^[6-9]\d{9}$/.test(val) && !/^(\d)\1{9}$/.test(val);
@@ -499,8 +499,8 @@ export function RegistrationForm({
           </h3>
         </div>
         <p className="mt-1 text-[11px] text-slate-600">
-          Counselling hours <strong>10:00 AM – 4:00 PM</strong>{' '}
-          <span className="inline-flex items-center gap-1 text-slate-500"><Utensils className="h-3 w-3" /> lunch break 1:00 – 2:00 PM (no slots)</span>. Sundays closed.
+          One-hour slots, <strong>10 AM – 5 PM</strong> and <strong>6 PM – 8 PM</strong>{' '}
+          <span className="inline-flex items-center gap-1 text-slate-500"><Utensils className="h-3 w-3" /> lunch break 1:00 – 2:00 PM (no booking)</span>. Sundays closed.
         </p>
         <div className="mt-3">
           {selectedProgram ? (
@@ -509,7 +509,7 @@ export function RegistrationForm({
               <p className="mt-3 text-[11px] text-slate-600">
                 {slot.time ? (
                   <>
-                    Selected: <strong>{new Date(`${slot.date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</strong> at <strong>{slotLabel(slot.time)}</strong>
+                    Selected: <strong>{new Date(`${slot.date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</strong> at <strong>{slotRangeLabel(slot.time)}</strong>
                     {selectedProgram.CounsellorName && <> with <strong>{selectedProgram.CounsellorName}</strong></>}
                   </>
                 ) : (

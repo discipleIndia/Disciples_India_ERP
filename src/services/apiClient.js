@@ -20,6 +20,59 @@ export function setApiSession({ user, previewMode }) {
   };
 }
 
+// The dashboard (program family) the logged-in staff member is working in. Data actions are sent with its code so the server
+// reads/writes ONLY that dashboard's Google Sheet (small sheet = fast load and fast save). 'ALL' = combine every dashboard.
+let activeDashboardCode = 'ALL';
+const DASHBOARD_SCOPED = /^(getCandidates|getCandidateById|checkDuplicateCandidate|createCandidate|updateCandidate|deleteCandidate|getCounselling|createCounselling|getFollowUps|createFollowUp|updateFollowUp|getL1L2Results|saveL1Result|saveL2Result|getOffers|saveOffer|getPayments|savePayment|verifyPayment|getJoining|updateJoining|getTraining|saveTrainingRecord|saveTrainingProgress|confirmCompletion|getDocuments|uploadDocument|getDocumentFile|getActivityLogs|getReports|getReportSummary|getDashboardStats|getEmployabilityTests|getAssessmentAttempts|saveAssessmentResult|submitAssessment)$/;
+
+// Dashboards grouped by the Google Sheet they live in. In the "All dashboards" view one request per Sheet is sent AT THE SAME TIME
+// and the answers are combined here (instead of one slow server call that opens every Sheet one after another).
+let bookReps = []; // one DashboardCode per distinct Sheet
+let booksKnown;
+const booksReady = new Promise((resolve) => {
+  booksKnown = resolve;
+});
+export function setApiDashboards(list) {
+  if ((list || []).some((d) => d.Book)) booksKnown(); // the server has told us which dashboard uses which Sheet
+  const seen = new Set();
+  bookReps = [];
+  (list || []).forEach((d) => {
+    if (d.Active === false || !d.DashboardCode) return;
+    const b = d.Book || 'main';
+    if (!seen.has(b)) {
+      seen.add(b);
+      bookReps.push(d.DashboardCode);
+    }
+  });
+}
+
+const sumInto = (a, b) => {
+  Object.keys(b || {}).forEach((k) => {
+    if (typeof b[k] === 'number') a[k] = (a[k] || 0) + b[k];
+  });
+};
+function mergeStats(list) {
+  const out = { kpis: {}, today: { registered: 0, tested: 0, upcoming: 0, visits: [] } };
+  list.forEach((r) => {
+    sumInto(out.kpis, r.kpis);
+    sumInto(out.today, r.today);
+    out.today.visits.push(...(r.today?.visits || []));
+  });
+  out.today.visits.sort((x, y) => String(x.SlotTime).localeCompare(String(y.SlotTime)));
+  return out;
+}
+function mergeCandidates(list, payload) {
+  const pageSize = Number(payload.pageSize || 25);
+  const items = list.flatMap((r) => r.items || []).sort((x, y) => String(y.CreatedAt).localeCompare(String(x.CreatedAt)));
+  return { items: items.slice(0, pageSize), total: list.reduce((n, r) => n + (r.total || 0), 0), page: 1, pageSize };
+}
+
+export function setApiDashboard(code) {
+  const next = code || 'ALL';
+  if (next !== activeDashboardCode) readCache.clear();
+  activeDashboardCode = next;
+}
+
 export function getApiSession() {
   return currentSession;
 }
@@ -36,6 +89,27 @@ export function clearApiCache() {
 
 export async function callApi(action, payload = {}, options = {}) {
   const actor = options.user || currentSession.user;
+
+  if (
+    actor && !currentSession.previewMode && activeDashboardCode !== 'ALL' && DASHBOARD_SCOPED.test(action) &&
+    payload && payload.DashboardCode === undefined && payload.dashboardCode === undefined
+  ) {
+    payload = { ...payload, DashboardCode: activeDashboardCode };
+  }
+
+  if (
+    actor && !currentSession.previewMode && activeDashboardCode === 'ALL' &&
+    /^(getDashboardStats|getCandidates)$/.test(action) && payload && payload.DashboardCode === undefined && Number(payload.page || 1) === 1
+  ) {
+    await Promise.race([booksReady, new Promise((r) => setTimeout(r, 4000))]);
+  }
+  if (
+    actor && !currentSession.previewMode && activeDashboardCode === 'ALL' && bookReps.length > 1 &&
+    /^(getDashboardStats|getCandidates)$/.test(action) && payload && payload.DashboardCode === undefined && Number(payload.page || 1) === 1
+  ) {
+    const results = await Promise.all(bookReps.map((code) => callApi(action, { ...payload, DashboardCode: code }, options)));
+    return action === 'getDashboardStats' ? mergeStats(results) : mergeCandidates(results, payload);
+  }
 
   if (currentSession.previewMode) return callApiLive(action, payload, options, actor);
 

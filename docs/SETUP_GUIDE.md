@@ -23,7 +23,7 @@ One Google Sheet · one Drive folder · one Apps Script · GitHub Pages (**Deplo
 
 | Key | Value |
 |---|---|
-| `ERP_URL` | your final site URL, e.g. `https://disciplesindia.com/#/login` |
+| `ERP_URL` | your final site URL, e.g. `https://enquiry.disciplesindia.com/#/login` |
 | `DEFAULT_COUNSELLOR_EMAIL` | fallback inbox if a course has no counsellor |
 | `MAIL_SENDER_NAME` / `MAIL_REPLY_TO` | sender name / reply address |
 | `SLOT_START`, `SLOT_END`, `SLOT_LUNCH_START`, `SLOT_LUNCH_END`, `SLOT_MINUTES`, `SLOT_CAPACITY`, `SLOT_DAYS` | counselling slots (default 10:00–16:00, lunch 13:00–14:00, 30 min, 2 students/slot, 7 days) |
@@ -63,11 +63,11 @@ Quick check: open the URL in a browser — you should see `{"success":true,"data
    ```
 2. Publish the built site to the `gh-pages` branch (repeat for every update):
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts/publish-gh-pages.ps1 -Domain disciplesindia.com
+   powershell -ExecutionPolicy Bypass -File scripts/publish-gh-pages.ps1 -Domain enquiry.disciplesindia.com
    ```
    (leave out `-Domain` if you only use `https://<you>.github.io/<repo>/`)
 3. GitHub → repo **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch `gh-pages` / `/ (root)` → Save**.
-4. Custom domain: *Settings → Pages → Custom domain* = `disciplesindia.com` → Save. At your DNS provider add `CNAME  erp  →  <you>.github.io` (apex domain: four `A` records `185.199.108.153`, `.109.153`, `.110.153`, `.111.153`). When the certificate is ready tick **Enforce HTTPS**.
+4. Custom domain: *Settings → Pages → Custom domain* = `enquiry.disciplesindia.com` → Save. At your DNS provider add `CNAME  enquiry  →  discipleindia.github.io` (Host `enquiry`, TTL 300). When the certificate is ready tick **Enforce HTTPS**.
 5. Put the final URL into the `ERP_URL` setting (step 1.9).
 
 ## 6. Set up your team (real people)

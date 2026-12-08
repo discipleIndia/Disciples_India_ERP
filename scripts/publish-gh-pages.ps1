@@ -1,6 +1,6 @@
 # Builds the app and publishes dist/ to the "gh-pages" branch (GitHub Pages -> Deploy from a branch).
 # Usage (from project root):  powershell -ExecutionPolicy Bypass -File scripts/publish-gh-pages.ps1 -Domain erp.yourdomain.com
-param([string]$Domain = "")
+param([string]$Domain = "enquiry.disciplesindia.com")
 $ErrorActionPreference = "Stop"
 npm install
 npm run build

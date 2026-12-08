@@ -32,7 +32,7 @@ const REPORT_TYPES = [
   { id: 'program-wise', label: 'Program-wise Report' },
   { id: 'bank-wise', label: 'Bank-wise Report' },
   { id: 'counsellor-wise', label: 'Counsellor-wise Report' },
-  { id: 'assessment-pass-fail', label: 'Assessment Pass / Fail Report' },
+  { id: 'assessment-pass-fail', label: 'Employability Test Pass / Fail Report' },
   { id: 'l1-l2-selection', label: 'L1 / L2 Selection Report' },
   { id: 'offer-released', label: 'Offer Released Report' },
   { id: 'payment-pending', label: 'Payment Verification Report' },

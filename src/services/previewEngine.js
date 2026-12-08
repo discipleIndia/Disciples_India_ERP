@@ -265,105 +265,29 @@ export async function handlePreviewRequest(action, payload = {}, actor = null) {
         const candidates = filterCandidatesByRole(store.Candidates, actor);
         const today = todayLocal();
         const sevenDaysAgo = dayOffset(-7);
-        const followUps = store.FollowUps.filter((f) => {
-          if (actor?.role === ROLES.COUNSELLOR || actor?.role === ROLES.TRAINER) {
-            return !f.AssignedTo || f.AssignedTo === actor.employeeId || f.AssignedTo === actor.name;
-          }
-          return true;
-        });
-
+        const counselled = new Set(store.Counselling.map((r) => r.CandidateID));
+        const hasTest = (c) => c.TestScore !== undefined && c.TestScore !== '' && c.TestScore !== null;
         const kpis = {
           totalEnquiries: candidates.length,
           newCandidates: candidates.filter((c) => c.EnquiryDate >= sevenDaysAgo).length,
-          assessmentsPending: candidates.filter((c) => ['Enquiry', 'Assessment'].includes(c.PipelineStage)).length,
-          assessmentQualified: store.AssessmentAttempts.filter((a) => a.Result === 'Pass').length,
-          counsellingPending: candidates.filter((c) => ['Enquiry', 'Assessment'].includes(c.PipelineStage)).length,
-          followUpsDue: followUps.filter((f) => f.Status === 'Pending' && f.Date <= today).length,
-          l1Cleared: store.L1Results.filter((r) => r.Result === 'Selected').length,
-          l2Cleared: store.L2Results.filter((r) => r.Result === 'Selected').length,
-          offersReleased: store.Offers.filter((o) => ['Released', 'Accepted'].includes(o.Status)).length,
-          paymentPending: store.Payments.filter((p) => ['Pending', 'Submitted', 'Under Verification'].includes(p.Status)).length,
-          joined: store.Joining.filter((j) => j.Status === 'Joined').length,
-          trainingOngoing: candidates.filter((c) => c.TrainingStatus === 'Ongoing').length,
-          trainingCompleted: candidates.filter((c) => c.TrainingStatus === 'Completed').length,
-          deployed: candidates.filter((c) => c.DeploymentStatus === 'Deployed').length,
+          testCompleted: candidates.filter(hasTest).length,
+          testNotCompleted: candidates.filter((c) => !hasTest(c)).length,
+          slotsBooked: candidates.filter((c) => c.SlotDate).length,
+          counsellingCompleted: candidates.filter((c) => counselled.has(c.CandidateID)).length,
+          counsellingPending: candidates.filter((c) => !counselled.has(c.CandidateID) && c.OverallStatus !== 'Rejected').length,
         };
-
-        const monthMap = {};
-        candidates.forEach((c) => {
-          const m = (c.EnquiryDate || '').slice(0, 7) || 'Unknown';
-          monthMap[m] = (monthMap[m] || 0) + 1;
-        });
-        const monthlyEnquiries = Object.keys(monthMap)
-          .sort()
-          .map((m) => ({ month: m, enquiries: monthMap[m] }));
-
-        const progMap = {};
-        candidates.forEach((c) => {
-          const p = store.Programs.find((x) => x.ProgramCode === c.ProgramCode);
-          const key = p?.Name || c.ProgramInterested || c.ProgramCode || 'Unassigned';
-          progMap[key] = (progMap[key] || 0) + 1;
-        });
-        const programWise = Object.entries(progMap).map(([name, count]) => ({ name, count }));
-
-        const bankMap = {};
-        candidates.forEach((c) => {
-          if (!c.BankID) return;
-          const b = store.BankPartners.find((x) => x.BankID === c.BankID);
-          const name = b?.BankName || c.BankID;
-          if (!bankMap[name]) bankMap[name] = { bank: name, allocated: 0, deployed: 0 };
-          bankMap[name].allocated++;
-          if (c.DeploymentStatus === 'Deployed') bankMap[name].deployed++;
-        });
-        const bankWise = Object.values(bankMap);
-
-        const stages = ['Enquiry', 'Assessment', 'Counselling', 'Follow-up', 'L1', 'L2', 'Offer', 'Payment', 'Joining', 'Training', 'Deployment'];
-        const conversionFunnel = stages.map((stage) => ({
-          stage,
-          count: candidates.filter((c) => c.PipelineStage === stage).length,
-        }));
-
-        const assessmentPassFail = [
-          { name: 'Pass', value: store.AssessmentAttempts.filter((a) => a.Result === 'Pass').length },
-          { name: 'Fail', value: store.AssessmentAttempts.filter((a) => a.Result === 'Fail').length },
-          { name: 'Pending', value: store.AssessmentAttempts.filter((a) => a.Result === 'Pending').length },
-        ];
-
-        const counMap = {};
-        candidates.forEach((c) => {
-          const emp = store.Employees.find((e) => e.EmployeeID === c.CounselledBy);
-          const key = emp?.Name || c.CounselledBy || 'Unassigned';
-          if (!counMap[key]) counMap[key] = { counsellor: key, total: 0, joined: 0 };
-          counMap[key].total++;
-          if (['Training', 'Deployment'].includes(c.PipelineStage) || c.OverallStatus === 'Completed') {
-            counMap[key].joined++;
-          }
-        });
-
-        const trnMap = {};
-        candidates.forEach((c) => {
-          trnMap[c.TrainingStatus] = (trnMap[c.TrainingStatus] || 0) + 1;
-        });
-
-        const statusMap = {};
-        candidates.forEach((c) => {
-          statusMap[c.OverallStatus] = (statusMap[c.OverallStatus] || 0) + 1;
-        });
-
+        const visits = candidates
+          .filter((c) => c.SlotDate === today)
+          .sort((a, b) => String(a.SlotTime).localeCompare(String(b.SlotTime)))
+          .map((c) => ({ CandidateID: c.CandidateID, Name: c.Name, Mobile: c.Mobile, ProgramInterested: c.ProgramInterested, CounsellorName: c.CounsellorName, SlotTime: c.SlotTime, TestScore: c.TestScore }));
         return {
           kpis,
-          charts: {
-            monthlyEnquiries,
-            programWise,
-            bankWise,
-            conversionFunnel,
-            assessmentPassFail,
-            counsellorPerformance: Object.values(counMap),
-            trainingCompletion: Object.entries(trnMap).map(([status, count]) => ({ status, count })),
-            statusDistribution: Object.entries(statusMap).map(([name, value]) => ({ name, value })),
+          today: {
+            registered: candidates.filter((c) => c.EnquiryDate === today).length,
+            tested: candidates.filter((c) => hasTest(c) && String(c.UpdatedAt || '').slice(0, 10) === today).length,
+            upcoming: candidates.filter((c) => c.SlotDate && c.SlotDate > today).length,
+            visits,
           },
-          recentActivity: store.ActivityLogs.slice(0, 10),
-          upcomingFollowUps: followUps.filter((f) => f.Status === 'Pending').slice(0, 8),
         };
       }
 

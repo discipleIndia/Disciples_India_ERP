@@ -10,10 +10,10 @@ export const DEFAULT_DASHBOARDS = [
   { DashboardCode: 'BFSI-01', DashboardName: 'Banking and Finance Jobs', FullFlow: true, Active: true },
   { DashboardCode: 'APTM-02', DashboardName: 'Internship and Placements', FullFlow: false, Active: true },
   { DashboardCode: 'ITTM-03', DashboardName: 'IT Training', FullFlow: false, Active: true },
-  { DashboardCode: 'AFTT-04', DashboardName: 'Accounts and Finance Training', FullFlow: false, Active: true },
-  { DashboardCode: 'OEPS-05', DashboardName: 'Overseas Online Education & Placement', FullFlow: false, Active: true },
-  { DashboardCode: 'CEA-06', DashboardName: 'Competitive Exams', FullFlow: false, Active: true },
-  { DashboardCode: 'EES-07', DashboardName: 'English & Entrepreneurship Skill', FullFlow: false, Active: true },
+  { DashboardCode: 'AFTT-04', DashboardName: 'Accounts and Taxation Training', FullFlow: false, Active: true },
+  { DashboardCode: 'OEPS-05', DashboardName: 'Overseas and Online Education', FullFlow: false, Active: true },
+  { DashboardCode: 'CEA-06', DashboardName: 'Competitive Exam Coaching', FullFlow: false, Active: true },
+  { DashboardCode: 'EES-07', DashboardName: 'Employability and English Skill', FullFlow: false, Active: true },
 ];
 
 const IT_COURSES = [

@@ -40,7 +40,7 @@ const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, module: 'dashboard', group: 'Overview' },
   { to: '/candidates', label: 'Candidates', icon: Users, module: 'candidates', group: 'Overview' },
   { to: '/enquiries', label: 'Enquiries', icon: ClipboardPlus, module: 'enquiries', group: 'Candidate Lifecycle' },
-  { to: '/assessments', label: 'Assessments', icon: FileCheck2, module: 'assessments', group: 'Candidate Lifecycle' },
+  { to: '/assessments', label: 'Employability Test', icon: FileCheck2, module: 'assessments', group: 'Candidate Lifecycle' },
   { to: '/counselling', label: 'Counselling', icon: MessageSquareHeart, module: 'counselling', group: 'Candidate Lifecycle' },
   { to: '/follow-ups', label: 'Follow-ups', icon: CalendarClock, module: 'followUps', group: 'Candidate Lifecycle' },
   { to: '/application-fee', label: 'Application Fee', icon: Wallet, module: 'applicationFee', group: 'Candidate Lifecycle' },
