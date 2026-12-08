@@ -18,6 +18,7 @@ import { masterService } from '../services/masterService';
 import { driveService } from '../services/driveService';
 import { useMasterData } from '../hooks/useMasterData';
 import { useAuth } from '../context/AuthContext';
+import DeleteHistoryButton from '../components/common/DeleteHistoryButton';
 import {
   Card,
   ErrorState,
@@ -640,7 +641,10 @@ export function CandidateProfilePage() {
                   <div key={r.CounsellingID} className="rounded-lg border border-slate-200 p-3 text-xs">
                     <div className="flex items-center justify-between">
                       <strong>{formatDate(r.Date)} — Recommended: {r.RecommendedProgram || '—'}</strong>
-                      <StatusBadge value={r.Outcome} />
+                      <div className="flex items-center gap-2">
+                        <StatusBadge value={r.Outcome} />
+                        <DeleteHistoryButton idField="CounsellingID" id={r.CounsellingID} label="counselling entry" onDone={() => loadProfile({ silent: true })} />
+                      </div>
                     </div>
                     <p className="mt-1 text-slate-700">Remarks: {r.Remarks}</p>
                     <p className="text-slate-500">Fee Discussion: {r.FeeDiscussion || '—'}</p>
@@ -680,7 +684,10 @@ export function CandidateProfilePage() {
                       <div className="font-semibold">{f.Type} on {formatDate(f.Date)} at {f.Time}</div>
                       <div className="text-slate-600">{f.Remarks} {f.Outcome ? `• Outcome: ${f.Outcome}` : ''}</div>
                     </div>
-                    <StatusBadge value={f.Status} />
+                    <div className="flex items-center gap-2">
+                      <StatusBadge value={f.Status} />
+                      <DeleteHistoryButton idField="FollowUpID" id={f.FollowUpID} label="follow-up" onDone={() => loadProfile({ silent: true })} />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -710,7 +717,7 @@ export function CandidateProfilePage() {
             <Card title="L1 Assessment Results">
               {profile.l1Results.length === 0 ? <p className="text-xs text-slate-500">No L1 records.</p> : profile.l1Results.map((r) => (
                 <div key={r.L1ID} className="mb-2 rounded-lg border border-slate-200 p-3 text-xs">
-                  <div className="flex justify-between font-semibold"><span>{r.Interviewer} ({formatDate(r.ScheduledAt)})</span><StatusBadge value={r.Result} /></div>
+                  <div className="flex justify-between font-semibold"><span>{r.Interviewer} ({formatDate(r.ScheduledAt)})</span><span className="flex items-center gap-2"><StatusBadge value={r.Result} /><DeleteHistoryButton idField="L1ID" id={r.L1ID} label="L1 result" onDone={() => loadProfile({ silent: true })} /></span></div>
                   <p className="text-slate-600">{r.Remarks}</p>
                 </div>
               ))}
@@ -718,7 +725,7 @@ export function CandidateProfilePage() {
             <Card title="L2 Assessment Results">
               {profile.l2Results.length === 0 ? <p className="text-xs text-slate-500">No L2 records.</p> : profile.l2Results.map((r) => (
                 <div key={r.L2ID} className="mb-2 rounded-lg border border-slate-200 p-3 text-xs">
-                  <div className="flex justify-between font-semibold"><span>{r.Interviewer} ({formatDate(r.ScheduledAt)})</span><StatusBadge value={r.Result} /></div>
+                  <div className="flex justify-between font-semibold"><span>{r.Interviewer} ({formatDate(r.ScheduledAt)})</span><span className="flex items-center gap-2"><StatusBadge value={r.Result} /><DeleteHistoryButton idField="L2ID" id={r.L2ID} label="L2 result" onDone={() => loadProfile({ silent: true })} /></span></div>
                   <p className="text-slate-600">{r.Feedback} {r.Remarks}</p>
                 </div>
               ))}

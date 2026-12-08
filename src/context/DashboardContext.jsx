@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { useAuth } from './AuthContext';
 import { masterService } from '../services/masterService';
 import { DEFAULT_DASHBOARDS } from '../config/seedData';
+import { ROLES } from '../utils/constants';
 import { setApiDashboard, setApiDashboards } from '../services/apiClient';
 
 const STORAGE_KEY = 'htd_erp_active_dashboard';
@@ -12,6 +13,8 @@ const FULL_FLOW_ONLY_MODULES = ['interviews', 'offers', 'payments', 'banks'];
 
 export function DashboardProvider({ children }) {
   const { user } = useAuth();
+  const isAdmin = user?.role === ROLES.SUPER_ADMIN || user?.role === ROLES.ADMIN_HR;
+  const assignedKey = (user?.assigned || []).join(',');
   const [dashboards, setDashboards] = useState(DEFAULT_DASHBOARDS);
   const [active, setActive] = useState(() => {
     let saved = 'ALL';
@@ -33,13 +36,28 @@ export function DashboardProvider({ children }) {
   }, [user]);
 
   // keep the API layer in step with the selected dashboard (also on first load / after refresh)
-  useEffect(() => {
-    setApiDashboards(dashboards);
-  }, [dashboards]);
+  // Only admins see every dashboard; staff see just the ones assigned to them
+  const visible = useMemo(() => {
+    const live = dashboards.filter((d) => d.Active !== false);
+    if (!user || isAdmin) return live;
+    const mine = assignedKey ? assignedKey.split(',') : [];
+    return live.filter((d) => mine.includes(d.DashboardCode));
+  }, [dashboards, user, isAdmin, assignedKey]);
 
   useEffect(() => {
-    setApiDashboard(dashboards.some((d) => d.DashboardCode === active) ? active : 'ALL');
-  }, [active, dashboards]);
+    setApiDashboards(visible);
+  }, [visible]);
+
+  // effective selection: admin may use ALL; staff are always on one of their own dashboards
+  const effective = useMemo(() => {
+    if (visible.some((d) => d.DashboardCode === active)) return active;
+    if (isAdmin || !user) return 'ALL';
+    return visible[0]?.DashboardCode || 'NONE';
+  }, [visible, active, isAdmin, user]);
+
+  useEffect(() => {
+    setApiDashboard(effective);
+  }, [effective]);
 
   const setActiveDashboard = useCallback((code) => {
     setApiDashboard(code);
@@ -52,11 +70,13 @@ export function DashboardProvider({ children }) {
   }, []);
 
   const value = useMemo(() => {
-    const info = dashboards.find((d) => d.DashboardCode === active) || null;
-    const activeCode = info ? active : 'ALL';
+    const info = visible.find((d) => d.DashboardCode === effective) || null;
+    const activeCode = info ? effective : (isAdmin || !user ? 'ALL' : 'NONE');
     const isShortFlow = Boolean(info) && !info.FullFlow;
     return {
-      dashboards: dashboards.filter((d) => d.Active !== false),
+      dashboards: visible,
+      isAdmin,
+      noDashboard: Boolean(user) && !isAdmin && visible.length === 0,
       activeDashboard: activeCode,
       activeInfo: info,
       isShortFlow,
@@ -65,7 +85,7 @@ export function DashboardProvider({ children }) {
       /** true when a record (candidate / program) belongs to the selected dashboard */
       matches: (code) => activeCode === 'ALL' || !code || code === activeCode,
     };
-  }, [dashboards, active, setActiveDashboard]);
+  }, [visible, effective, isAdmin, user, setActiveDashboard]);
 
   return <DashboardContext.Provider value={value}>{children}</DashboardContext.Provider>;
 }

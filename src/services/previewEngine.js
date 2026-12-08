@@ -275,6 +275,18 @@ export async function handlePreviewRequest(action, payload = {}, actor = null) {
           slotsBooked: candidates.filter((c) => c.SlotDate).length,
           counsellingCompleted: candidates.filter((c) => counselled.has(c.CandidateID)).length,
           counsellingPending: candidates.filter((c) => !counselled.has(c.CandidateID) && c.OverallStatus !== 'Rejected').length,
+          followUpsPending: store.FollowUps.filter((f) => ['Pending', 'Rescheduled'].includes(f.Status)).length,
+          followUpsCompleted: store.FollowUps.filter((f) => f.Status === 'Completed').length,
+          appFeePaid: candidates.filter((c) => c.ApplicationFeeStatus === 'Verified').length,
+          appFeePending: candidates.filter((c) => c.ApplicationFeeStatus !== 'Verified' && c.OverallStatus !== 'Rejected').length,
+          l1Cleared: store.L1Results.filter((r) => r.Result === 'Selected').length,
+          l2Cleared: store.L2Results.filter((r) => r.Result === 'Selected').length,
+          offersReleased: store.Offers.filter((o) => ['Released', 'Accepted'].includes(o.Status)).length,
+          paymentsPending: store.Payments.filter((p) => p.PaymentType !== 'Application Fee' && ['Pending', 'Submitted', 'Under Verification'].includes(p.Status)).length,
+          paymentsVerified: store.Payments.filter((p) => p.PaymentType !== 'Application Fee' && p.Status === 'Verified').length,
+          joined: store.Joining.filter((j) => j.Status === 'Joined').length,
+          trainingOngoing: candidates.filter((c) => c.TrainingStatus === 'Ongoing').length,
+          trainingCompleted: candidates.filter((c) => c.TrainingStatus === 'Completed').length,
         };
         const visits = candidates
           .filter((c) => c.SlotDate === today)
@@ -496,6 +508,18 @@ export async function handlePreviewRequest(action, payload = {}, actor = null) {
         return next;
       }
 
+      case 'deleteHistoryRecord': {
+        if (actor?.role !== ROLES.SUPER_ADMIN) throw new Error('Only Super Admin can delete history.');
+        const map = { CounsellingID: 'Counselling', FollowUpID: 'FollowUps', L1ID: 'L1Results', L2ID: 'L2Results' };
+        const field = Object.keys(map).find((k) => payload[k]);
+        if (!field) throw new Error('A history record ID is required.');
+        const list = store[map[field]];
+        const i = list.findIndex((r) => r[field] === payload[field]);
+        if (i === -1) throw new Error('Record not found (it may already be deleted).');
+        list.splice(i, 1);
+        return { deleted: true, id: payload[field] };
+      }
+
       case 'deleteCandidate': {
         if (actor?.role !== ROLES.SUPER_ADMIN) {
           throw new Error('Only Super Admin has permission to delete candidates.');
@@ -646,9 +670,19 @@ export async function handlePreviewRequest(action, payload = {}, actor = null) {
         return { SlotDate: cand.SlotDate, SlotTime: cand.SlotTime, CounsellorName: cand.CounsellorName };
       }
 
+      case 'updateMyProfile': {
+        const emp = store.Employees.find((e) => e.EmployeeID === actor?.employeeId);
+        if (!emp) throw new Error('Account not found.');
+        emp.Name = String(payload.Name || '').trim() || emp.Name;
+        emp.Phone = String(payload.Phone || '').replace(/\D/g, '').slice(-10);
+        return { EmployeeID: emp.EmployeeID, Name: emp.Name, Phone: emp.Phone, Email: emp.Email };
+      }
+
       case 'getPrograms':
         return store.Programs.map((pr) => {
-          const e = store.Employees.find((x) => x.EmployeeID === pr.CounsellorID);
+          const admin = store.Employees.find((x) => x.Role === ROLES.SUPER_ADMIN);
+          const found = store.Employees.find((x) => x.EmployeeID === pr.CounsellorID);
+          const e = found || admin; // no counsellor / staff for the program -> admin
           return { ...pr, CounsellorName: e?.Name || pr.CounsellorName || '', CounsellorPhone: e?.Phone || '', CounsellorEmail: e?.Email || '' };
         });
       case 'assignDashboardCounsellor': {

@@ -6,15 +6,43 @@ import { useAuth } from '../context/AuthContext';
 import { ErrorState, PageHeader } from '../components/common/UIPrimitives';
 import { TodaysCounselling } from '../components/dashboard/TodaysCounselling';
 
-// Only the numbers that matter day to day (everything is computed from the Candidates + Counselling sheets).
-const KPI_CONFIG = [
-  { key: 'totalEnquiries', label: 'Total Enquiries', hint: 'Registered students', tone: 'border-l-navy-700' },
-  { key: 'newCandidates', label: 'New (last 7 days)', hint: 'Registered this week', tone: 'border-l-sky-500' },
-  { key: 'testCompleted', label: 'Employability Test Completed', hint: 'Finished the free test', tone: 'border-l-emerald-500' },
-  { key: 'testNotCompleted', label: 'Employability Test Not Completed', hint: 'Registered, test not done yet', tone: 'border-l-rose-500' },
-  { key: 'slotsBooked', label: 'Counselling Slots Booked', hint: 'Student chose a date and time', tone: 'border-l-indigo-500' },
-  { key: 'counsellingCompleted', label: 'Counselling Completed', hint: 'Counselling recorded', tone: 'border-l-emerald-600' },
-  { key: 'counsellingPending', label: 'Counselling Pending', hint: 'Counselling not done yet', tone: 'border-l-amber-500' },
+// One group per sidebar step, same names as the menu. Everything is computed from the Google Sheets on the server.
+const KPI_GROUPS = [
+  { title: 'Enquiries', cards: [
+    { key: 'totalEnquiries', label: 'Total Enquiries', tone: 'border-l-navy-700' },
+    { key: 'newCandidates', label: 'New Enquiries (Last 7 Days)', tone: 'border-l-sky-500' },
+  ] },
+  { title: 'Employability Test', cards: [
+    { key: 'testCompleted', label: 'Employability Test Completed', tone: 'border-l-emerald-500' },
+    { key: 'testNotCompleted', label: 'Employability Test Pending', tone: 'border-l-amber-500' },
+  ] },
+  { title: 'Counselling', cards: [
+    { key: 'counsellingCompleted', label: 'Counselling Completed', tone: 'border-l-emerald-600' },
+    { key: 'counsellingPending', label: 'Counselling Pending', tone: 'border-l-amber-500' },
+    { key: 'slotsBooked', label: 'Counselling Slots Booked', tone: 'border-l-indigo-500' },
+  ] },
+  { title: 'Follow-ups', cards: [
+    { key: 'followUpsCompleted', label: 'Follow-ups Completed', tone: 'border-l-emerald-500' },
+    { key: 'followUpsPending', label: 'Follow-ups Pending', tone: 'border-l-amber-500' },
+  ] },
+  { title: 'Application Fee', cards: [
+    { key: 'appFeePaid', label: 'Application Fee Paid', tone: 'border-l-emerald-500' },
+    { key: 'appFeePending', label: 'Application Fee Pending', tone: 'border-l-amber-500' },
+  ] },
+  { title: 'L1 & L2', cards: [
+    { key: 'l1Cleared', label: 'L1 Cleared', tone: 'border-l-navy-600' },
+    { key: 'l2Cleared', label: 'L2 Cleared', tone: 'border-l-navy-600' },
+  ] },
+  { title: 'Offer Letters', cards: [{ key: 'offersReleased', label: 'Offer Letters Released', tone: 'border-l-accent-500' }] },
+  { title: 'Payments', cards: [
+    { key: 'paymentsVerified', label: 'Payments Verified', tone: 'border-l-emerald-500' },
+    { key: 'paymentsPending', label: 'Payments Pending', tone: 'border-l-amber-500' },
+  ] },
+  { title: 'Joining', cards: [{ key: 'joined', label: 'Joined', tone: 'border-l-sky-600' }] },
+  { title: 'Training', cards: [
+    { key: 'trainingOngoing', label: 'Training Ongoing', tone: 'border-l-indigo-500' },
+    { key: 'trainingCompleted', label: 'Training Completed', tone: 'border-l-emerald-600' },
+  ] },
 ];
 
 export function DashboardPage() {
@@ -74,8 +102,8 @@ export function DashboardPage() {
 
       {loading && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {Array.from({ length: 7 }).map((_, idx) => (
-            <div key={idx} className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white p-4" />
+          {Array.from({ length: 12 }).map((_, idx) => (
+            <div key={idx} className="h-20 animate-pulse rounded-xl border border-slate-200 bg-white p-4" />
           ))}
         </div>
       )}
@@ -84,17 +112,21 @@ export function DashboardPage() {
 
       {!loading && !error && data && (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {KPI_CONFIG.map((item) => (
-              <div key={item.key} className={`rounded-xl border border-slate-200 border-l-4 ${item.tone} bg-white p-4 shadow-xs`}>
-                <div className="text-xs font-semibold text-slate-700">{item.label}</div>
-                <div className="mt-1 text-3xl font-bold text-navy-900">{data.kpis?.[item.key] ?? 0}</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">{item.hint}</div>
-              </div>
-            ))}
-          </div>
-
           <TodaysCounselling today={data.today} />
+
+          {KPI_GROUPS.map((g) => (
+            <section key={g.title}>
+              <h2 className="mb-2 text-xs font-bold tracking-wide text-slate-500 uppercase">{g.title}</h2>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                {g.cards.map((item) => (
+                  <div key={item.key} className={`rounded-xl border border-slate-200 border-l-4 ${item.tone} bg-white p-4 shadow-xs`}>
+                    <div className="text-xs font-semibold text-slate-700">{item.label}</div>
+                    <div className="mt-1 text-3xl font-bold text-navy-900">{data.kpis?.[item.key] ?? 0}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
         </>
       )}
     </div>

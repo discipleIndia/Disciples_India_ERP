@@ -23,7 +23,7 @@ export function setApiSession({ user, previewMode }) {
 // The dashboard (program family) the logged-in staff member is working in. Data actions are sent with its code so the server
 // reads/writes ONLY that dashboard's Google Sheet (small sheet = fast load and fast save). 'ALL' = combine every dashboard.
 let activeDashboardCode = 'ALL';
-const DASHBOARD_SCOPED = /^(getCandidates|getCandidateById|checkDuplicateCandidate|createCandidate|updateCandidate|deleteCandidate|getCounselling|createCounselling|getFollowUps|createFollowUp|updateFollowUp|getL1L2Results|saveL1Result|saveL2Result|getOffers|saveOffer|getPayments|savePayment|verifyPayment|getJoining|updateJoining|getTraining|saveTrainingRecord|saveTrainingProgress|confirmCompletion|getDocuments|uploadDocument|getDocumentFile|getActivityLogs|getReports|getReportSummary|getDashboardStats|getEmployabilityTests|getAssessmentAttempts|saveAssessmentResult|submitAssessment)$/;
+const DASHBOARD_SCOPED = /^(getCandidates|getCandidateById|checkDuplicateCandidate|createCandidate|updateCandidate|deleteCandidate|deleteHistoryRecord|getCounselling|createCounselling|getFollowUps|createFollowUp|updateFollowUp|getL1L2Results|saveL1Result|saveL2Result|getOffers|saveOffer|getPayments|savePayment|verifyPayment|getJoining|updateJoining|getTraining|saveTrainingRecord|saveTrainingProgress|confirmCompletion|getDocuments|uploadDocument|getDocumentFile|getActivityLogs|getReports|getReportSummary|getDashboardStats|getEmployabilityTests|getAssessmentAttempts|saveAssessmentResult|submitAssessment)$/;
 
 // Dashboards grouped by the Google Sheet they live in. In the "All dashboards" view one request per Sheet is sent AT THE SAME TIME
 // and the answers are combined here (instead of one slow server call that opens every Sheet one after another).
@@ -80,6 +80,9 @@ export function getApiSession() {
 // Short-lived read cache + in-flight de-duplication: repeat visits to a page show data instantly instead of
 // waiting on Apps Script. Any write clears the whole cache, so users always see their own changes.
 const READ_TTL_MS = 30000;
+// Rarely-changing lists: kept 10 minutes in the browser (any save clears the cache, so edits still show at once).
+const MASTER_TTL_MS = 600000;
+const MASTER_READS = /^(getPrograms|getDashboards|getBankPartners|getEmployees|getMasterLists|getFormConfig)$/;
 const NO_CACHE = /^(getSlotAvailability|getDocumentFile|getAssessmentAttempts|getPublishedAssessmentsForStudent|getQuestions)$/;
 const readCache = new Map();
 
@@ -122,7 +125,7 @@ export async function callApi(action, payload = {}, options = {}) {
 
   const key = `${actor?.EmployeeID || actor?.id || actor?.email || ''}|${action}|${JSON.stringify(payload)}`;
   const hit = readCache.get(key);
-  if (hit && (hit.promise || Date.now() - hit.at < READ_TTL_MS)) return hit.promise || hit.data;
+  if (hit && (hit.promise || Date.now() - hit.at < (MASTER_READS.test(action) ? MASTER_TTL_MS : READ_TTL_MS))) return hit.promise || hit.data;
 
   const promise = callApiLive(action, payload, options, actor).then(
     (data) => {

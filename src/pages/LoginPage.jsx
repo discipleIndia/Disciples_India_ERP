@@ -105,7 +105,7 @@ export function LoginPage() {
   };
 
   const features = [
-    { icon: ShieldCheck, tone: 'text-emerald-400', text: 'Role-based access — Super Admin, Counsellor / Trainee logins are approved by Admin.' },
+    { icon: ShieldCheck, tone: 'text-emerald-400', text: 'Role-based access — Super Admin, Counsellor / Staff logins are approved by Admin.' },
     { icon: Lock, tone: 'text-amber-400', text: 'Approved staff update only their granted tabs; only Super Admin can delete records.' },
   ];
 
@@ -313,7 +313,7 @@ export function LoginPage() {
                     onChange={(e) => setSignup((s) => ({ ...s, Role: e.target.value }))}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   >
-                    <option value={ROLES.COUNSELLOR}>Counsellor / Trainee</option>
+                    <option value={ROLES.COUNSELLOR}>Counsellor / Staff</option>
                   </select>
                 </div>
               </div>

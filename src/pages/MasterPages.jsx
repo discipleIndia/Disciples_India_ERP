@@ -5,6 +5,7 @@ import { masterService } from '../services/masterService';
 import { candidateService } from '../services/candidateService';
 import { invalidateMasterCache, useMasterData } from '../hooks/useMasterData';
 import { useAuth } from '../context/AuthContext';
+import { useDashboard } from '../context/DashboardContext';
 import { Card, PageHeader, StatusBadge } from '../components/common/UIPrimitives';
 import { ALL_MODULES, getDefaultModulesForRole, ROLE_LIST, ROLES, roleLabel } from '../utils/constants';
 
@@ -218,7 +219,7 @@ export function ProgramsPage() {
               </select>
             </div>
             <div className="min-w-[200px] flex-1">
-              <label className="mb-1 block font-medium text-slate-700">Counsellor / Trainee</label>
+              <label className="mb-1 block font-medium text-slate-700">Counsellor / Staff</label>
               <select value={bulk.CounsellorID} onChange={(e) => setBulk((b) => ({ ...b, CounsellorID: e.target.value }))} className={input}>
                 <option value="">— Select employee —</option>
                 {programCounsellors.map((c) => (
@@ -407,7 +408,14 @@ export function EmployeesPage() {
     refresh();
   }, [refresh]);
   const { user, can } = useAuth();
+  const { dashboards: dashList } = useDashboard();
   const isSuperAdmin = user?.role === ROLES.SUPER_ADMIN;
+  const parseAssigned = (v) => (Array.isArray(v) ? v : String(v || '').split(',').map((x) => x.trim()).filter(Boolean));
+  const toggleDash = (code) =>
+    setForm((f) => {
+      const cur = parseAssigned(f.AssignedPrograms);
+      return { ...f, AssignedPrograms: cur.includes(code) ? cur.filter((c) => c !== code) : [...cur, code] };
+    });
 
   const [form, setForm] = useState({
     EmployeeID: '',
@@ -419,6 +427,7 @@ export function EmployeesPage() {
     Active: true,
     ApprovalStatus: 'Approved',
     AllowedModules: getDefaultModulesForRole(ROLE_LIST[1]),
+    AssignedPrograms: [],
   });
 
   const parseModules = (val) => {
@@ -456,6 +465,7 @@ export function EmployeesPage() {
     try {
       await masterService.saveEmployee({
         ...form,
+        AssignedPrograms: parseAssigned(form.AssignedPrograms).join(','),
         AllowedModules:
           form.AllowedModules.length === ALL_MODULES.length
             ? '*'
@@ -474,6 +484,7 @@ export function EmployeesPage() {
         Active: true,
         ApprovalStatus: 'Approved',
         AllowedModules: getDefaultModulesForRole(ROLE_LIST[1]),
+    AssignedPrograms: [],
       });
     } catch (err) {
       toast.error(err.message);
@@ -656,6 +667,19 @@ export function EmployeesPage() {
                 </p>
               </div>
 
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="mb-1 text-xs font-semibold text-slate-800">Dashboards this person can see</div>
+                <p className="mb-2 text-[10px] text-slate-500">Staff only see data of the dashboards ticked here. Admin accounts always see all dashboards.</p>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {dashList.map((d) => (
+                    <label key={d.DashboardCode} className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px]">
+                      <input type="checkbox" checked={parseAssigned(form.AssignedPrograms).includes(d.DashboardCode)} onChange={() => toggleDash(d.DashboardCode)} />
+                      <span className="truncate">{d.DashboardName}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={String(form.Active) !== 'false'} onChange={(e) => setForm((f) => ({ ...f, Active: e.target.checked }))} />
                 <span>Account Active</span>
@@ -683,6 +707,7 @@ export function EmployeesPage() {
                         <StatusBadge value={String(emp.Active) !== 'false' ? 'Active' : 'Inactive'} />
                       </div>
                       <div className="text-slate-600">{emp.Role} • {emp.Email} • {emp.Phone}</div>
+                      <div className="text-[11px] text-slate-500">Dashboards: {emp.Role === ROLES.SUPER_ADMIN || emp.Role === ROLES.ADMIN_HR ? 'All' : parseAssigned(emp.AssignedPrograms).join(', ') || 'None assigned'}</div>
                       <div className="flex items-center gap-1 text-[11px] text-slate-500">
                         <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
                         <span>
@@ -703,13 +728,14 @@ export function EmployeesPage() {
                             Password: '',
                             Active: String(emp.Active) !== 'false',
                             ApprovalStatus: emp.ApprovalStatus || 'Approved',
+                            AssignedPrograms: parseAssigned(emp.AssignedPrograms),
                             AllowedModules:
                               mods.length > 0 ? mods : getDefaultModulesForRole(emp.Role),
                           })
                         }
                         className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50"
                       >
-                        Edit Access
+                        Edit Profile &amp; Access
                       </button>
                     )}
                   </div>

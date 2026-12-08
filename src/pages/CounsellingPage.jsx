@@ -6,6 +6,7 @@ import { counsellingService } from '../services/counsellingService';
 import { candidateService } from '../services/candidateService';
 import { useMasterData } from '../hooks/useMasterData';
 import { useAuth } from '../context/AuthContext';
+import DeleteHistoryButton from '../components/common/DeleteHistoryButton';
 import { Card, ErrorState, PageHeader, SkeletonRows, StatusBadge } from '../components/common/UIPrimitives';
 import { COUNSELLING_OUTCOMES } from '../utils/constants';
 import {
@@ -202,7 +203,10 @@ export function CounsellingPage() {
                           </Link>
                           <span className="ml-2 text-slate-500">{formatDate(r.Date)} • Recommended: {r.RecommendedProgram || '—'}</span>
                         </div>
-                        <StatusBadge value={r.Outcome} />
+                        <div className="flex items-center gap-2">
+                          <StatusBadge value={r.Outcome} />
+                          <DeleteHistoryButton idField="CounsellingID" id={r.CounsellingID} label="counselling entry" onDone={load} />
+                        </div>
                       </div>
                       <p className="mt-2 text-slate-700"><strong>Expectations:</strong> {r.Expectations || '—'}</p>
                       <p className="text-slate-700"><strong>Fee Discussion:</strong> {r.FeeDiscussion || '—'}</p>

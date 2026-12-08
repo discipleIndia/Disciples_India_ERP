@@ -322,12 +322,13 @@ function resetForGoLive() {
   props.getKeys().forEach(function (k) { if (k.indexOf('SEQ_') === 0 || k.indexOf('CAND_SEQ') === 0) props.deleteProperty(k); });
   props.deleteProperty('CONFIRM_RESET');
   CacheService.getScriptCache().removeAll(['emp_cache', 'pub_programs', 'pub_dashboards', 'pub_formcfg', 'pub_lists']);
+  bumpBookMapVersion_();
   Logger.log('Go-live clean-up done. Only the Super Admin remains; run resetSuperAdminAccess() if you need a new password.');
 }
 
 // ------------------------- Public read cache + throttle (v1.3) -------------------------
 
-var PUBLIC_CACHE_KEYS = ['pub_programs', 'pub_dashboards', 'pub_formcfg', 'pub_lists', 'emp_cache'];
+var PUBLIC_CACHE_KEYS = ['pub_programs', 'pub_dashboards', 'pub_formcfg', 'pub_lists', 'emp_cache', 'mc_Settings', 'mc_Programs', 'mc_Dashboards', 'mc_Employees'];
 
 /** The student form loads 4 public lists on every visit; serve them from cache (60 s) so bursts do not hit the Sheet. */
 function publicCache_(key, producer) {
@@ -460,7 +461,30 @@ var DATA_SHEETS = {
 };
 var MEMO_SHEETS = { Settings: 1, Programs: 1, Employees: 1, Dashboards: 1 };
 /** Per-execution state: dash = '' (main workbook) | DashboardCode | '*' (read across all dashboard workbooks). */
-var CTX_ = { dash: '', memo: {}, books: {} };
+var CTX_ = { dash: '', memo: {}, books: {}, restrict: null };
+
+/** Only Super Admin and Admin / HR may see every dashboard; everyone else is limited to the dashboards assigned to them. */
+function isAdminActor_(actor) {
+  return Boolean(actor) && (actor.role === 'Super Admin' || actor.role === 'Admin / HR');
+}
+function sameBook_(a, b) {
+  var ia = dashBookId_(a), ib = dashBookId_(b);
+  if (ia || ib) return ia === ib;
+  return true; // both unmapped -> both live in the main workbook
+}
+function enforceDashAccess_(actor) {
+  if (!actor || !actor.employeeId || isAdminActor_(actor)) return;
+  var assigned = actor.assigned || [];
+  var dash = CTX_.dash;
+  if (dash === '*') {
+    if (assigned.length === 1) CTX_.dash = assigned[0];
+    else CTX_.restrict = assigned;
+    return;
+  }
+  if (!dash) return; // main workbook: master data only
+  var ok = assigned.some(function (c) { return c === dash || sameBook_(c, dash); });
+  if (!ok) throw new Error('You do not have access to this dashboard. Ask the admin to assign it to you.');
+}
 
 function withDash_(code, fn) {
   var prev = CTX_.dash;
@@ -493,6 +517,7 @@ function dataBookCodes_() {
   var seen = {}, out = [], needMain = false;
   readAllRows_('Dashboards').forEach(function (d) {
     if (String(d.Active).toLowerCase() === 'false') return;
+    if (CTX_.restrict && CTX_.restrict.indexOf(d.DashboardCode) === -1) return;
     var id = dashBookId_(d.DashboardCode);
     if (!id) needMain = true;
     else if (!seen[id]) { seen[id] = 1; out.push(d.DashboardCode); }
@@ -500,6 +525,34 @@ function dataBookCodes_() {
   if (needMain || !out.length) out.unshift('');
   return out;
 }
+
+/** CacheService holds 100 KB per value: big lists are gzipped and split into chunks. Returns null on any miss/problem. */
+function bigCachePut_(key, obj, ttl) {
+  try {
+    var data = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(obj), 'text/plain')).getBytes());
+    var size = 90000, n = Math.ceil(data.length / size);
+    if (n > 20) return;
+    var put = {};
+    put[key + '_n'] = String(n);
+    for (var i = 0; i < n; i++) put[key + '_' + i] = data.substr(i * size, size);
+    CacheService.getScriptCache().putAll(put, ttl);
+  } catch (e) { /* caching is optional */ }
+}
+function bigCacheGet_(key) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var n = Number(cache.get(key + '_n'));
+    if (!n) return null;
+    var keys = [];
+    for (var i = 0; i < n; i++) keys.push(key + '_' + i);
+    var got = cache.getAll(keys), data = '';
+    for (var j = 0; j < n; j++) { var part = got[key + '_' + j]; if (part === undefined || part === null) return null; data += part; }
+    var bytes = Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(data), 'application/x-gzip')).getBytes();
+    return JSON.parse(Utilities.newBlob(bytes).getDataAsString());
+  } catch (e) { return null; }
+}
+/** Changes whenever any write request finishes (see handleRequest_), so cached lists are never older than the last save. */
+function dataVersion_() { return CacheService.getScriptCache().get('stats_ver') || '0'; }
 
 function sheetFor_(name) {
   var ss = DATA_SHEETS[name] ? getDataSpreadsheet_(CTX_.dash) : getSpreadsheet_();
@@ -512,7 +565,12 @@ function sheetFor_(name) {
 
 /** Sheet for WRITING. Touching a master sheet drops its in-memory copy so later reads in this request are fresh. */
 function getSheet_(name) {
-  if (MEMO_SHEETS[name]) delete CTX_.memo[name];
+  if (MEMO_SHEETS[name]) {
+    delete CTX_.memo[name];
+    delete CTX_.memo.__settingsMap;
+    try { CacheService.getScriptCache().remove('mc_' + name); } catch (e) { /* ignore */ }
+  }
+  if (name === 'Candidates') CTX_.dirty = true; // this request writes candidates: never serve its list from cache afterwards
   return sheetFor_(name);
 }
 
@@ -530,13 +588,33 @@ function readAllRows_(sheetName) {
   }
   if (MEMO_SHEETS[sheetName]) {
     var hit = CTX_.memo[sheetName];
-    if (!hit) hit = CTX_.memo[sheetName] = readAllRowsOne_(sheetName);
+    if (!hit) {
+      var shared = CacheService.getScriptCache().get('mc_' + sheetName);
+      if (shared) { try { hit = JSON.parse(shared); } catch (e) { hit = null; } }
+      if (!hit) {
+        hit = readAllRowsOne_(sheetName);
+        try { var js = JSON.stringify(hit); if (js.length < 90000) CacheService.getScriptCache().put('mc_' + sheetName, js, 120); } catch (e2) { /* too big */ }
+      }
+      CTX_.memo[sheetName] = hit;
+    }
     return hit.map(function (r) { return Object.assign({}, r); });
   }
   return readAllRowsOne_(sheetName);
 }
 
 function readAllRowsOne_(sheetName) {
+  if (sheetName === 'Candidates' && !CTX_.dirty) {
+    var ckey = 'cr_' + dataVersion_() + '_' + (dashBookId_(CTX_.dash) || 'main');
+    var cached = bigCacheGet_(ckey);
+    if (cached) return cached;
+    var fresh = readAllRowsFromSheet_(sheetName);
+    bigCachePut_(ckey, fresh, 90);
+    return fresh;
+  }
+  return readAllRowsFromSheet_(sheetName);
+}
+
+function readAllRowsFromSheet_(sheetName) {
   var sheet = sheetFor_(sheetName);
   var lastRow = sheet.getLastRow();
   var lastCol = sheet.getLastColumn();
@@ -580,16 +658,17 @@ function readColumns_(sheetName, fields) {
 function readColumnsOne_(sheetName, fields) {
   var sheet = sheetFor_(sheetName);
   var lastRow = sheet.getLastRow();
-  if (lastRow < 2) return [];
-  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
-  var cols = fields.map(function (f) { return headers.indexOf(f) + 1; });
+  var lastCol = sheet.getLastColumn();
+  if (lastRow < 2 || lastCol < 1) return [];
+  var all = sheet.getRange(1, 1, lastRow, lastCol).getValues(); // ONE read per sheet (not one per column)
+  var headers = all[0].map(String);
+  var idx = fields.map(function (f) { return headers.indexOf(f); });
   var out = [];
-  var data = cols.map(function (c) { return c > 0 ? sheet.getRange(2, c, lastRow - 1, 1).getValues() : null; });
-  for (var i = 0; i < lastRow - 1; i++) {
-    var o = { _rowIndex: i + 2 };
+  for (var i = 1; i < all.length; i++) {
+    var o = { _rowIndex: i + 1 };
     var empty = true;
     for (var k = 0; k < fields.length; k++) {
-      var v = data[k] ? data[k][i][0] : '';
+      var v = idx[k] >= 0 ? all[i][idx[k]] : '';
       if (v instanceof Date) v = v.toISOString();
       if (v !== '' && v !== null && v !== undefined) empty = false;
       o[fields[k]] = v;
@@ -706,6 +785,7 @@ function candCacheKey_(candidateId) {
 function bumpBookMapVersion_() {
   var props = PropertiesService.getScriptProperties();
   props.setProperty('BOOK_MAP_VER', String(Number(props.getProperty('BOOK_MAP_VER') || 0) + 1));
+  try { CacheService.getScriptCache().put('stats_ver', String(new Date().getTime()), 21600); } catch (e) { /* ignore */ } // drop cached lists too
 }
 
 /** Dashboard workbook that holds a candidate ('' = main). Cached 6 h so the student flow never scans. */
@@ -907,11 +987,13 @@ function logActivity_(candidateId, activityType, description, updatedBy, prevSta
 }
 
 function getSettingsMap_() {
+  if (CTX_.memo.__settingsMap) return CTX_.memo.__settingsMap;
   var rows = readAllRows_('Settings');
   var map = {};
   rows.forEach(function (r) {
     map[r.Key] = r.Value;
   });
+  CTX_.memo.__settingsMap = map;
   return map;
 }
 
@@ -999,6 +1081,7 @@ var ACTION_PERMISSIONS = {
   createCandidate: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR'],
   updateCandidate: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
   deleteCandidate: ['Super Admin'],
+  deleteHistoryRecord: ['Super Admin'],
   checkDuplicateCandidate: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR'],
 
   getPrograms: ['*'],
@@ -1011,6 +1094,7 @@ var ACTION_PERMISSIONS = {
   saveEmployee: ['Super Admin'],
   approveEmployee: ['Super Admin'],
   changeMyPassword: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
+  updateMyProfile: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
 
   getAssessments: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Candidate'],
   createAssessment: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee'],
@@ -1186,7 +1270,8 @@ function authenticateAndAuthorize_(action, user) {
     email: String(matched.Email).toLowerCase(),
     role: matched.Role,
     employeeId: matched.EmployeeID,
-    name: matched.Name
+    name: matched.Name,
+    assigned: String(matched.AssignedPrograms || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean)
   };
   if (matched.AllowedModules) {
     grantedModules = String(matched.AllowedModules).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -1255,7 +1340,9 @@ function handleRequest_(req) {
 
     var result;
     try {
+      CTX_.restrict = null;
       CTX_.dash = resolveDashCtx_(payload, isWrite);
+      enforceDashAccess_(actor);
       result = dispatchAction_(action, payload, actor);
       if (isWrite) { invalidatePublicCache_(); try { CacheService.getScriptCache().put('stats_ver', String(new Date().getTime()), 21600); } catch (sv) { /* ignore */ } }
       if (isWrite && payload.idempotencyKey) {
@@ -1324,6 +1411,8 @@ function dispatchAction_(action, payload, actor) {
       return updateCandidate_(payload, actor);
     case 'deleteCandidate':
       return deleteCandidate_(payload, actor);
+    case 'deleteHistoryRecord':
+      return deleteHistoryRecord_(payload, actor);
 
     // Master data
     case 'getPrograms':
@@ -1436,6 +1525,8 @@ function dispatchAction_(action, payload, actor) {
       return getReportSummary_(payload, actor);
     case 'changeMyPassword':
       return changeMyPassword_(payload, actor);
+    case 'updateMyProfile':
+      return updateMyProfile_(payload, actor);
     case 'getSettings':
       return readAllRows_('Settings');
     case 'updateSettings':
@@ -2045,6 +2136,19 @@ function deleteCandidate_(payload, actor) {
   sheet.deleteRow(row._rowIndex);
   logActivity_(payload.CandidateID, 'Candidate Deleted', 'Candidate record deleted by ' + actor.name + (payload.reason ? ': ' + payload.reason : ''), actor.name, row.OverallStatus, 'Deleted');
   return { deleted: true, CandidateID: payload.CandidateID };
+}
+
+/** Super Admin only: removes one counselling / follow-up / L1 / L2 history entry. */
+function deleteHistoryRecord_(payload, actor) {
+  var map = { CounsellingID: ['Counselling', 'Counselling'], FollowUpID: ['FollowUps', 'Follow-up'], L1ID: ['L1Results', 'L1 result'], L2ID: ['L2Results', 'L2 result'] };
+  var field = Object.keys(map).filter(function (k) { return payload[k]; })[0];
+  if (!field) throw new Error('A history record ID is required.');
+  var sheetName = map[field][0];
+  var row = readRowByKey_(sheetName, field, payload[field]);
+  if (!row) throw new Error('Record not found (it may already be deleted).');
+  getSheet_(sheetName).deleteRow(row._rowIndex);
+  if (row.CandidateID) logActivity_(row.CandidateID, map[field][1] + ' Deleted', map[field][1] + ' ' + payload[field] + ' deleted by ' + actor.name, actor.name, '', '');
+  return { deleted: true, id: payload[field] };
 }
 
 function filterCandidatesByRole_(rows, actor) {
@@ -2986,36 +3090,67 @@ function cachedStats_(payload, actor) {
 }
 
 /**
- * LEAN dashboard numbers: only the Candidates columns it needs + the Counselling candidate IDs.
- * (No charts, no activity log, no follow-ups - those made the dashboard slow.)
+ * LEAN dashboard numbers - one count per sidebar step (Enquiries, Employability Test, Counselling, Follow-ups, Application Fee,
+ * L1 & L2, Offer Letters, Payments, Joining, Training). Only the few needed columns are read (one read per sheet); no charts,
+ * no activity log. Counsellors only see counts of their own candidates (same rule as the Candidates list).
  */
 function getDashboardStats_(payload, actor) {
   var cands = filterCandidatesByRole_(readColumns_('Candidates', [
     'CandidateID', 'EnquiryDate', 'CreatedAt', 'UpdatedAt', 'TestScore', 'SlotDate', 'SlotTime', 'OverallStatus',
-    'PipelineStage', 'CounselledBy', 'Name', 'Mobile', 'ProgramInterested', 'CounsellorName'
+    'PipelineStage', 'CounselledBy', 'Name', 'Mobile', 'ProgramInterested', 'CounsellorName',
+    'ApplicationFeeStatus', 'TrainingStatus'
   ]), actor);
+  var visible = {};
+  cands.forEach(function (c) { visible[c.CandidateID] = true; });
+  function mine(sheet, fields) {
+    return readColumns_(sheet, ['CandidateID'].concat(fields)).filter(function (r) { return visible[r.CandidateID]; });
+  }
+
   var counselled = {};
-  readColumns_('Counselling', ['CandidateID']).forEach(function (r) { counselled[r.CandidateID] = true; });
+  mine('Counselling', []).forEach(function (r) { counselled[r.CandidateID] = true; });
+  var followUps = mine('FollowUps', ['Status']);
+  var l1 = mine('L1Results', ['Result']);
+  var l2 = mine('L2Results', ['Result']);
+  var offers = mine('Offers', ['Status']);
+  var payments = mine('Payments', ['Status', 'PaymentType']);
+  var joining = mine('Joining', ['Status']);
 
   var tz = slotTz_();
   var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
   var weekAgo = Utilities.formatDate(new Date(new Date().getTime() - 7 * 86400000), tz, 'yyyy-MM-dd');
   function day(v) { return String(v || '').slice(0, 10); }
   function hasTest(c) { return c.TestScore !== '' && c.TestScore !== null && c.TestScore !== undefined; }
+  function cnt(rows, fn) { return rows.filter(fn).length; }
+  var openPay = ['Pending', 'Submitted', 'Under Verification'];
 
   var k = {
     totalEnquiries: cands.length, newCandidates: 0, testCompleted: 0, testNotCompleted: 0,
-    slotsBooked: 0, counsellingCompleted: 0, counsellingPending: 0
+    slotsBooked: 0, counsellingCompleted: 0, counsellingPending: 0,
+    followUpsPending: cnt(followUps, function (f) { return f.Status === 'Pending' || f.Status === 'Rescheduled'; }),
+    followUpsCompleted: cnt(followUps, function (f) { return f.Status === 'Completed'; }),
+    appFeePaid: 0, appFeePending: 0,
+    l1Cleared: cnt(l1, function (r) { return r.Result === 'Selected'; }),
+    l2Cleared: cnt(l2, function (r) { return r.Result === 'Selected'; }),
+    offersReleased: cnt(offers, function (o) { return o.Status === 'Released' || o.Status === 'Accepted'; }),
+    paymentsPending: cnt(payments, function (p) { return p.PaymentType !== 'Application Fee' && openPay.indexOf(p.Status) !== -1; }),
+    paymentsVerified: cnt(payments, function (p) { return p.PaymentType !== 'Application Fee' && p.Status === 'Verified'; }),
+    joined: cnt(joining, function (j) { return j.Status === 'Joined'; }),
+    trainingOngoing: 0, trainingCompleted: 0
   };
   var t = { registered: 0, tested: 0, upcoming: 0, visits: [] };
   cands.forEach(function (c) {
     var enq = day(c.EnquiryDate) || day(c.CreatedAt);
     var slot = c.SlotDate ? slotCell_(c.SlotDate, true) : '';
+    var active = c.OverallStatus !== 'Rejected';
     if (enq >= weekAgo) k.newCandidates++;
     if (hasTest(c)) k.testCompleted++; else k.testNotCompleted++;
     if (slot) k.slotsBooked++;
     if (counselled[c.CandidateID]) k.counsellingCompleted++;
-    else if (c.OverallStatus !== 'Rejected') k.counsellingPending++;
+    else if (active) k.counsellingPending++;
+    if (c.ApplicationFeeStatus === 'Verified') k.appFeePaid++;
+    else if (active) k.appFeePending++;
+    if (c.TrainingStatus === 'Ongoing') k.trainingOngoing++;
+    if (c.TrainingStatus === 'Completed') k.trainingCompleted++;
     if (enq === today) t.registered++;
     if (hasTest(c) && day(c.UpdatedAt) === today) t.tested++;
     if (slot > today) t.upcoming++;
@@ -3118,6 +3253,21 @@ function sendPasswordChangedEmail_(to, name, how) {
 }
 
 /** Any signed-in staff member changes THEIR OWN password (current password required). */
+/** Any signed-in user edits their OWN name and mobile number (e-mail is the login id; only an admin changes it). */
+function updateMyProfile_(payload, actor) {
+  var key = String(actor.email || '').toLowerCase();
+  var emp = readAllRows_('Employees').filter(function (e) { return String(e.Email).toLowerCase() === key; })[0];
+  if (!emp) throw new Error('Account not found.');
+  var name = String(payload.Name || '').trim().slice(0, 100);
+  var phone = String(payload.Phone || '').replace(/\D/g, '').slice(-10);
+  if (!name) throw new Error('Name is required.');
+  if (phone.length !== 10) throw new Error('Please enter a valid 10-digit mobile number.');
+  updateObjectRow_('Employees', 'EmployeeID', emp.EmployeeID, { Name: name, Phone: phone });
+  invalidateEmployeeCache_();
+  logActivity_('', 'Profile Updated', 'Profile updated by ' + name, name, '', '');
+  return { EmployeeID: emp.EmployeeID, Name: name, Phone: phone, Email: emp.Email };
+}
+
 function changeMyPassword_(payload, actor) {
   var key = String(actor.email || '').toLowerCase();
   assertLoginAllowed_('pw_' + key);
@@ -3465,12 +3615,21 @@ function deleteMasterListItem_(payload, actor) {
 
 // ------------------------- Program -> counsellor routing -------------------------
 
+/** The Super Admin (first approved, active one) - used whenever a program has no counsellor / staff assigned. */
+function adminContact_() {
+  var admins = readAllRows_('Employees').filter(function (e) {
+    return e.Role === 'Super Admin' && String(e.ApprovalStatus || 'Approved') === 'Approved' && String(e.Active).toLowerCase() !== 'false';
+  });
+  return admins[0] || null;
+}
+
 function resolveProgramCounsellor_(programCode) {
   var program = readAllRows_('Programs').filter(function (p) { return p.ProgramCode === programCode; })[0] || null;
   var counsellor = null;
   if (program && program.CounsellorID) {
-    counsellor = readAllRows_('Employees').filter(function (e) { return e.EmployeeID === program.CounsellorID; })[0] || null;
+    counsellor = readAllRows_('Employees').filter(function (e) { return e.EmployeeID === program.CounsellorID && String(e.Active).toLowerCase() !== 'false'; })[0] || null;
   }
+  if (!counsellor) counsellor = adminContact_(); // no counsellor / staff for this dashboard -> the admin takes the counselling
   return { program: program, counsellor: counsellor };
 }
 
@@ -3798,8 +3957,10 @@ function buildSlotDays_(cfg, counsellorId, excludeCandidateId) {
 function getProgramsWithContacts_() {
   var emps = {};
   readAllRows_('Employees').forEach(function (e) { emps[e.EmployeeID] = e; });
+  var admin = adminContact_();
   return readAllRows_('Programs').map(function (p) {
     var e = p.CounsellorID ? emps[p.CounsellorID] : null;
+    if (!e || String(e.Active).toLowerCase() === 'false') e = admin; // fallback: admin
     p.CounsellorName = (e && e.Name) || p.CounsellorName || '';
     p.CounsellorPhone = e ? String(e.Phone || '') : '';
     p.CounsellorEmail = e ? String(e.Email || '') : '';

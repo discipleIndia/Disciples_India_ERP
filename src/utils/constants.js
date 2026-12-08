@@ -19,7 +19,7 @@ export const ROLE_LIST = [
 ];
 
 /** Counsellor and Employee are one role in the UI. */
-export const roleLabel = (r) => (r === ROLES.COUNSELLOR || r === ROLES.EMPLOYEE ? 'Counsellor / Trainee' : r);
+export const roleLabel = (r) => (r === ROLES.COUNSELLOR || r === ROLES.EMPLOYEE ? 'Counsellor / Staff' : r);
 
 /** Screen label of a pipeline stage. The stored value stays 'Assessment' (set when the free employability test is submitted). */
 export const stageLabel = (s) => (s === 'Assessment' ? 'Employability Test Done' : s);

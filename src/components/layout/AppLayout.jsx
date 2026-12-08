@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   KeyRound,
+  UserRound,
   LayoutDashboard,
   Users,
   ClipboardPlus,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { ChangePasswordModal } from '../modals/ChangePasswordModal';
+import { ProfileModal } from '../modals/ProfileModal';
 import { useDashboard } from '../../context/DashboardContext';
 import { appConfig } from '../../config/appConfig';
 import { followUpService } from '../../services/followUpService';
@@ -62,11 +64,12 @@ const BANNER_KEY = 'htd_erp_hide_access_banner';
 
 export function AppLayout() {
   const { user, previewMode, can, logout } = useAuth();
-  const { dashboards, activeDashboard, setActiveDashboard, isModuleInFlow, isShortFlow } = useDashboard();
+  const { dashboards, activeDashboard, setActiveDashboard, isModuleInFlow, isShortFlow, isAdmin, noDashboard } = useDashboard();
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [dueCount, setDueCount] = useState(0);
   const [showBanner, setShowBanner] = useState(() => {
@@ -212,7 +215,7 @@ export function AppLayout() {
             onChange={(e) => setActiveDashboard(e.target.value)}
             className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-accent-500 focus:outline-none"
           >
-            <option value="ALL">All dashboards</option>
+            {isAdmin && <option value="ALL">All dashboards</option>}
             {dashboards.map((d) => (
               <option key={d.DashboardCode} value={d.DashboardCode}>
                 {d.DashboardCode} · {d.DashboardName}
@@ -355,6 +358,17 @@ export function AppLayout() {
 
             <button
               type="button"
+              onClick={() => setProfileOpen(true)}
+              aria-label="My profile"
+              title="Edit my profile"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <UserRound className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Profile</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setPwOpen(true)}
               aria-label="Change password"
               title="Change my password"
@@ -381,6 +395,7 @@ export function AppLayout() {
         </header>
 
         <ChangePasswordModal open={pwOpen} onClose={() => setPwOpen(false)} />
+        <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
 
         {/* Security Notice Banner (AUTH-04) — dismissible for the current browser session */}
         {showBanner && (
@@ -402,7 +417,14 @@ export function AppLayout() {
 
         {/* Page Content */}
         <main id="main-content" tabIndex={-1} className="flex-1 p-3 outline-none sm:p-6">
-          <Outlet />
+          {noDashboard ? (
+            <div className="mx-auto mt-10 max-w-md rounded-xl border border-amber-200 bg-amber-50 p-5 text-center text-sm text-amber-900">
+              <div className="mb-1 font-bold">No dashboard assigned yet</div>
+              Please ask your admin to assign a dashboard to your account, then sign in again.
+            </div>
+          ) : (
+            <Outlet />
+          )}
         </main>
 
         <div className="mt-auto">

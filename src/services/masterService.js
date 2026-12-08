@@ -34,5 +34,7 @@ export const masterService = {
   getSettings: () => callApi('getSettings'),
   updateSettings: (settings) => callApi('updateSettings', { settings }),
   changeMyPassword: (payload) => callApi('changeMyPassword', payload),
+  deleteHistoryRecord: (payload) => callApi('deleteHistoryRecord', payload),
+  updateMyProfile: (payload) => callApi('updateMyProfile', payload),
   getReportSummary: (params = {}) => callApi('getReportSummary', params),
 };

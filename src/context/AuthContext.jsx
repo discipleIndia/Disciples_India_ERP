@@ -69,8 +69,10 @@ export function AuthProvider({ children }) {
       employeeId: emp.EmployeeID,
       name: emp.Name,
       email: emp.Email,
+      phone: emp.Phone ? String(emp.Phone) : '',
       role: emp.Role,
       allowedModules,
+      assigned: String(emp.AssignedPrograms || '').split(',').map((s) => s.trim()).filter(Boolean),
       // Server-issued session token (Live mode). Required by Apps Script for every staff request.
       token: emp.SessionToken || undefined,
     };
@@ -79,6 +81,8 @@ export function AuthProvider({ children }) {
     setUser(sessionUser);
     return sessionUser;
   }, [previewMode]);
+
+  const updateProfile = useCallback((patch) => setUser((u) => (u ? { ...u, ...patch } : u)), []);
 
   const registerEmployee = useCallback(async (payload) => {
     setApiSession({ user: null, previewMode });
@@ -123,6 +127,7 @@ export function AuthProvider({ children }) {
         isConfigured: isAppsScriptConfigured(),
         login,
         registerEmployee,
+        updateProfile,
         logout,
         togglePreviewMode,
         can,
