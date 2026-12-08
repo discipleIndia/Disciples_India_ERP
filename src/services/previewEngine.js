@@ -549,6 +549,10 @@ export async function handlePreviewRequest(action, payload = {}, actor = null) {
         return rec;
       }
 
+      case 'archiveOldData':
+        return { dryRun: true, days: 365, candidates: 0, rows: {}, archiveUrl: '' };
+      case 'getRegistrationStatus':
+        return { open: true, limit: 1500, message: '' };
       case 'getFormConfig': {
         const raw = getSettingValue('FORM_CONFIG_JSON', '');
         if (!raw) return null;
@@ -631,6 +635,20 @@ export async function handlePreviewRequest(action, payload = {}, actor = null) {
         }
         return rec;
       }
+      case 'getResultsReport': {
+        const tests = {};
+        store.EmployabilityTests.forEach((t) => { tests[t.CandidateID] = t; });
+        return store.Candidates.map((c) => {
+          const t = tests[c.CandidateID];
+          return {
+            CandidateID: c.CandidateID, EnquiryDate: c.EnquiryDate, Name: c.Name, Mobile: c.Mobile, Email: c.Email, College: c.College,
+            Dashboard: c.DashboardCode, Program: c.ProgramInterested, ProgramCode: c.ProgramCode, Counsellor: c.CounsellorName,
+            CounsellingSlot: c.SlotDate ? `${c.SlotDate} ${c.SlotTime}` : '', Status: c.OverallStatus,
+            TestTaken: t ? 'Yes' : 'No', ScorePercent: t ? Number(t.Percentage) : '', Communication: t?.Communication ?? '',
+            GeneralAwareness: t?.GeneralAwareness ?? '', InterviewSkills: t?.InterviewSkills ?? '', Aptitude: t?.Aptitude ?? '',
+          };
+        });
+      }
       case 'getEmployabilityTests':
         return store.EmployabilityTests.filter((t) => !payload.candidateId || t.CandidateID === payload.candidateId);
 
@@ -686,12 +704,14 @@ export async function handlePreviewRequest(action, payload = {}, actor = null) {
           return { ...pr, CounsellorName: e?.Name || pr.CounsellorName || '', CounsellorPhone: e?.Phone || '', CounsellorEmail: e?.Email || '' };
         });
       case 'assignDashboardCounsellor': {
-        const emp = store.Employees.find((e) => e.EmployeeID === payload.CounsellorID);
+        const ids = payload.CounsellorIDs || (payload.CounsellorID ? [payload.CounsellorID] : []);
+        const emp = store.Employees.find((e) => e.EmployeeID === ids[0]);
         let n = 0;
         store.Programs.forEach((pr) => {
           if (pr.DashboardCode === payload.DashboardCode && (payload.overwrite !== false || !pr.CounsellorID)) {
             pr.CounsellorID = emp?.EmployeeID || '';
             pr.CounsellorName = emp?.Name || '';
+            pr.CounsellorIDs = ids.join(',');
             n += 1;
           }
         });

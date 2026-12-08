@@ -41,6 +41,7 @@ import { todayLocal } from '../../utils/helpers';
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, module: 'dashboard', group: 'Overview' },
   { to: '/candidates', label: 'Candidates', icon: Users, module: 'candidates', group: 'Overview' },
+  { to: '/results', label: 'Results', icon: BarChart3, module: 'candidates', group: 'Overview' },
   { to: '/enquiries', label: 'Enquiries', icon: ClipboardPlus, module: 'enquiries', group: 'Candidate Lifecycle' },
   { to: '/assessments', label: 'Employability Test', icon: FileCheck2, module: 'assessments', group: 'Candidate Lifecycle' },
   { to: '/counselling', label: 'Counselling', icon: MessageSquareHeart, module: 'counselling', group: 'Candidate Lifecycle' },
@@ -279,7 +280,7 @@ export function AppLayout() {
                 }`}
               />
               <span className="text-[11px] text-slate-500">
-                {previewMode ? 'Preview Mode (Demo)' : 'Live Google Sheets'}
+                {previewMode ? 'Preview Mode (Demo)' : 'Live'}
               </span>
             </div>
           </div>
@@ -289,7 +290,7 @@ export function AppLayout() {
             className="mt-2 flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-navy-900"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            Open Student Registration Portal
+            Open Candidate Registration Portal
           </NavLink>
         </div>
       </aside>

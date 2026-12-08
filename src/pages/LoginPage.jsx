@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ShieldCheck,
-  Database,
   Eye,
   ArrowRight,
   Lock,
@@ -21,7 +20,7 @@ import { masterService } from '../services/masterService';
 import { DEFAULT_DASHBOARDS } from '../config/seedData';
 
 export function LoginPage() {
-  const { login, registerEmployee, previewMode, isConfigured, togglePreviewMode } = useAuth();
+  const { login, registerEmployee, previewMode, togglePreviewMode } = useAuth();
   const navigate = useNavigate();
 
   const [mode, setMode] = useState('signin'); // signin | signup
@@ -115,8 +114,8 @@ export function LoginPage() {
         notice="Staff & Admin Workspace · Authorised users only"
         tagline="Candidate Management ERP — Staff Portal"
         to="/"
-        label="Student Registration"
-        shortLabel="Student"
+        label="Candidate Registration"
+        shortLabel="Candidate"
         icon={GraduationCap}
       />
       <div
@@ -151,7 +150,7 @@ export function LoginPage() {
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2.5 text-xs font-semibold text-white hover:bg-white/20"
               >
                 <GraduationCap className="h-4 w-4 text-accent-500" />
-                Go to Student Enquiry &amp; Assessment Portal
+                Go to Candidate Enquiry &amp; Assessment Portal
               </Link>
             </div>
           </div>
@@ -188,11 +187,6 @@ export function LoginPage() {
               </button>
             </div>
 
-            {isConfigured ? (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700">
-                <Database className="h-3.5 w-3.5" /> Connected to Google Sheets
-              </span>
-            ) : null}
           </div>
 
           {mode === 'signin' ? (

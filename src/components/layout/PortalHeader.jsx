@@ -18,8 +18,12 @@ export function PortalHeader({ tagline, notice, to, label, shortLabel, icon: Ico
       <header className="sticky top-0 z-20 border-b-2 border-amber-400/80 bg-white/95 shadow-xs backdrop-blur-xs">
         <div className="relative flex items-center justify-between gap-3 px-3 py-2 sm:px-6 sm:py-3">
           <div className="flex shrink-0 items-center gap-3 pl-3 sm:gap-6 sm:pl-14">
-            <img src={appConfig.LOGO} alt="Disciples Corporate School Seal" className="h-12 w-12 shrink-0 object-contain sm:h-24 sm:w-24" />
-            <img src={appConfig.LOGO_EMBLEM} alt="Disciples India Logo" className="h-11 w-11 shrink-0 rounded-xl object-contain shadow-xs sm:h-20 sm:w-20" />
+            <a href={appConfig.WEBSITE} target="_blank" rel="noopener noreferrer" title="Visit www.disciplesindia.com" className="shrink-0">
+              <img src={appConfig.LOGO} alt="Disciples Corporate School Seal" className="h-12 w-12 shrink-0 object-contain sm:h-24 sm:w-24" />
+            </a>
+            <a href={appConfig.WEBSITE} target="_blank" rel="noopener noreferrer" title="Visit www.disciplesindia.com" className="shrink-0">
+              <img src={appConfig.LOGO_EMBLEM} alt="Disciples India Logo" className="h-11 w-11 shrink-0 rounded-xl object-contain shadow-xs sm:h-20 sm:w-20" />
+            </a>
           </div>
           <div className="pointer-events-none min-w-0 flex-1 text-center sm:absolute sm:inset-x-0 sm:mx-auto sm:max-w-xl sm:flex-none sm:px-2">
             <div className="truncate text-sm font-extrabold tracking-tight text-[#082147] sm:text-2xl">{appConfig.ORGANIZATION_NAME}</div>

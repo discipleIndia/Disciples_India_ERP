@@ -57,7 +57,7 @@ export function SlotPicker({ params, value, onChange, onLoaded, reloadKey = 0 })
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [day, setDay] = useState(value?.date || '');
-  const key = `${params.CandidateID || ''}|${params.ProgramCode || ''}|${reloadKey}`;
+  const key = `${params.CandidateID || ''}|${params.ProgramCode || ''}|${params.CounsellorID || ''}|${reloadKey}`;
 
   const load = () => {
     setError('');

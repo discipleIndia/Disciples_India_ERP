@@ -108,6 +108,32 @@ export function BanksPage() {
   );
 }
 
+/** Counsellor ids of a program: the multi-list plus the legacy single id. */
+const counsellorIdsOf = (p) => {
+  const ids = String(p?.CounsellorIDs || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (p?.CounsellorID && !ids.includes(p.CounsellorID)) ids.unshift(p.CounsellorID);
+  return ids;
+};
+
+/** Tick one or more employees; the first ticked one is the main counsellor for slots. */
+function CounsellorPicker({ options, value, onChange, highlightDash }) {
+  const toggle = (id) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+  return (
+    <div className="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-slate-300 bg-white p-2">
+      {options.length === 0 && <p className="text-[11px] text-slate-500">No approved employees yet.</p>}
+      {options.map((c) => (
+        <label key={c.EmployeeID} className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-slate-50">
+          <input type="checkbox" checked={value.includes(c.EmployeeID)} onChange={() => toggle(c.EmployeeID)} />
+          <span className="font-medium text-slate-800">{c.Name}</span>
+          <span className="text-slate-500">· {c.Role}</span>
+          {highlightDash && String(c.AssignedPrograms || '').split(',').includes(highlightDash) ? <span className="text-amber-600">★</span> : null}
+          {value[0] === c.EmployeeID && value.length > 1 ? <span className="ml-auto rounded bg-slate-100 px-1.5 text-[10px] text-slate-700">main</span> : null}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 const EMPTY_PROGRAM = {
   ProgramCode: '',
   Name: '',
@@ -119,6 +145,7 @@ const EMPTY_PROGRAM = {
   Active: true,
   DashboardCode: '',
   CounsellorID: '',
+  CounsellorIDs: [],
   CounsellorName: '',
   ApplicationFee: 0,
   ProgramFee: 0,
@@ -136,7 +163,7 @@ export function ProgramsPage() {
     masterService.getDashboards().then((d) => setDashboards(d || [])).catch(() => {});
   }, [refresh]);
   const { can } = useAuth();
-  const [bulk, setBulk] = useState({ DashboardCode: '', CounsellorID: '', overwrite: true });
+  const [bulk, setBulk] = useState({ DashboardCode: '', CounsellorIDs: [], overwrite: true });
   const [bulkBusy, setBulkBusy] = useState(false);
   const [form, setForm] = useState(EMPTY_PROGRAM);
   const editing = Boolean(form.ProgramCode && programs.some((p) => p.ProgramCode === form.ProgramCode));
@@ -162,13 +189,15 @@ export function ProgramsPage() {
     if (!form.DashboardCode) return toast.error('Please select a dashboard for this program.');
     setSaving(true);
     try {
-      const counsellor = programCounsellors.find((c) => c.EmployeeID === form.CounsellorID);
+      const ids = Array.isArray(form.CounsellorIDs) ? form.CounsellorIDs : counsellorIdsOf(form);
+      const counsellor = programCounsellors.find((c) => c.EmployeeID === ids[0]);
       const code = (form.ProgramCode || '').trim() || nextProgramCode(form.DashboardCode);
       await masterService.saveProgram({
         ...form,
         ProgramCode: code,
         Name: form.Name.trim(),
-        CounsellorID: form.CounsellorID || '',
+        CounsellorID: ids[0] || '',
+        CounsellorIDs: ids,
         CounsellorName: counsellor?.Name || '',
         ApplicationFee: Number(form.ApplicationFee) || 0,
         ProgramFee: Number(form.ProgramFee) || 0,
@@ -207,11 +236,19 @@ export function ProgramsPage() {
         subtitle="Add programs under a dashboard, assign the counsellor (from registered employees) and set fees — students see them in the 'Program Interested' dropdown instantly"
       />
       {can('programs', 'C') && (
-        <Card title="Assign counsellor to a whole dashboard" subtitle="Pick a registered, approved employee once — every course of that dashboard shows them as the counsellor on the student form">
+        <Card title="Assign counsellor to a whole dashboard" subtitle="Tick the employees who handle this dashboard — every candidate who registers for one of its courses is e-mailed to all of them, and the candidate's e-mail lists them with name and phone">
           <div className="flex flex-wrap items-end gap-3 text-xs">
             <div className="min-w-[200px] flex-1">
               <label className="mb-1 block font-medium text-slate-700">Dashboard</label>
-              <select value={bulk.DashboardCode} onChange={(e) => setBulk((b) => ({ ...b, DashboardCode: e.target.value }))} className={input}>
+              <select
+                value={bulk.DashboardCode}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  const first = programs.find((p) => (p.DashboardCode || '') === code && counsellorIdsOf(p).length);
+                  setBulk((b) => ({ ...b, DashboardCode: code, CounsellorIDs: first ? counsellorIdsOf(first) : [] }));
+                }}
+                className={input}
+              >
                 <option value="">Select dashboard…</option>
                 {dashboards.map((d) => (
                   <option key={d.DashboardCode} value={d.DashboardCode}>{d.DashboardName} ({d.DashboardCode})</option>
@@ -219,13 +256,8 @@ export function ProgramsPage() {
               </select>
             </div>
             <div className="min-w-[200px] flex-1">
-              <label className="mb-1 block font-medium text-slate-700">Counsellor / Staff</label>
-              <select value={bulk.CounsellorID} onChange={(e) => setBulk((b) => ({ ...b, CounsellorID: e.target.value }))} className={input}>
-                <option value="">— Select employee —</option>
-                {programCounsellors.map((c) => (
-                  <option key={c.EmployeeID} value={c.EmployeeID}>{c.Name}</option>
-                ))}
-              </select>
+              <label className="mb-1 block font-medium text-slate-700">Counsellors / Staff (tick one or more)</label>
+<CounsellorPicker options={programCounsellors} value={bulk.CounsellorIDs} onChange={(v) => setBulk((b) => ({ ...b, CounsellorIDs: v }))} highlightDash={bulk.DashboardCode} />
             </div>
             <label className="inline-flex items-center gap-1.5 pb-2 text-slate-600">
               <input type="checkbox" checked={bulk.overwrite} onChange={(e) => setBulk((b) => ({ ...b, overwrite: e.target.checked }))} />
@@ -233,12 +265,12 @@ export function ProgramsPage() {
             </label>
             <button
               type="button"
-              disabled={bulkBusy || !bulk.DashboardCode || !bulk.CounsellorID}
+              disabled={bulkBusy || !bulk.DashboardCode || bulk.CounsellorIDs.length === 0}
               onClick={async () => {
                 setBulkBusy(true);
                 try {
-                  const r = await masterService.assignDashboardCounsellor({ DashboardCode: bulk.DashboardCode, CounsellorID: bulk.CounsellorID, overwrite: bulk.overwrite });
-                  toast.success(`Counsellor assigned to ${r.updated} course(s)`);
+                  const r = await masterService.assignDashboardCounsellor({ DashboardCode: bulk.DashboardCode, CounsellorIDs: bulk.CounsellorIDs, overwrite: bulk.overwrite });
+                  toast.success(`${bulk.CounsellorIDs.length} counsellor(s) assigned to ${r.updated} course(s)`);
                   invalidateMasterCache();
                   refresh();
                 } catch (err) {
@@ -296,17 +328,9 @@ export function ProgramsPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block font-medium text-slate-700">Counsellor (registered employees)</label>
-                <select value={form.CounsellorID} onChange={(e) => setForm((f) => ({ ...f, CounsellorID: e.target.value }))} className={input}>
-                  <option value="">— Not assigned —</option>
-                  {sortedCounsellors.map((c) => (
-                    <option key={c.EmployeeID} value={c.EmployeeID}>
-                      {c.Name} · {c.Role}
-                      {String(c.AssignedPrograms || '').split(',').includes(form.DashboardCode) ? ' ★' : ''}
-                    </option>
-                  ))}
-                </select>
-                <p className="mt-1 text-[11px] text-slate-500">★ = registered for this dashboard. The counsellor is auto-selected for students and gets the e-mail.</p>
+                <label className="mb-1 block font-medium text-slate-700">Counsellors (tick one or more)</label>
+<CounsellorPicker options={sortedCounsellors} value={Array.isArray(form.CounsellorIDs) ? form.CounsellorIDs : counsellorIdsOf(form)} onChange={(v) => setForm((f) => ({ ...f, CounsellorIDs: v }))} highlightDash={form.DashboardCode} />
+                <p className="mt-1 text-[11px] text-slate-500">★ = registered for this dashboard. Everyone ticked gets the candidate's e-mail; the first one ticked is the main counsellor for slots.</p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -373,14 +397,14 @@ export function ProgramsPage() {
                       <StatusBadge value={String(p.Active) !== 'false' ? 'Active' : 'Inactive'} />
                     </div>
                     <p className="mt-1 text-slate-500">
-                      {dashName(p.DashboardCode)} • Counsellor: <span className="font-medium text-slate-700">{p.CounsellorName || 'Not assigned'}</span>
+                      {dashName(p.DashboardCode)} • Counsellor(s): <span className="font-medium text-slate-700">{(p.Counsellors && p.Counsellors.length ? p.Counsellors.map((c) => c.Name).join(', ') : p.CounsellorName) || 'Not assigned'}</span>
                       {Number(p.ApplicationFee) > 0 && <> • App fee ₹{Number(p.ApplicationFee).toLocaleString('en-IN')}</>}
                       {Number(p.ProgramFee) > 0 && <> • Program fee ₹{Number(p.ProgramFee).toLocaleString('en-IN')}</>}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
                     {can('programs', 'E') && (
-                      <button type="button" onClick={() => { setForm({ ...EMPTY_PROGRAM, ...p }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50">
+                      <button type="button" onClick={() => { setForm({ ...EMPTY_PROGRAM, ...p, CounsellorIDs: counsellorIdsOf(p) }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50">
                         Edit
                       </button>
                     )}
@@ -663,7 +687,7 @@ export function EmployeesPage() {
                   })}
                 </div>
                 <p className="mt-2 text-[10px] text-slate-500">
-                  Note: Granted employees can view &amp; update records in these tabs. Delete access remains Super Admin only.
+                  Note: Granted employees can view, add, edit and delete records in these tabs. Every delete is saved in the "DeletedRecords" sheet so the admin can restore it. Counselling / follow-up / L1 / L2 history can only be deleted by the admin.
                 </p>
               </div>
 

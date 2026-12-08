@@ -44,7 +44,7 @@ var SHEET_SCHEMA = {
   Programs: [
     'ProgramCode', 'Name', 'Description', 'Duration', 'Eligibility',
     'AssessmentRequired', 'TrainingDurationMonths', 'Active',
-    'DashboardCode', 'CounsellorID', 'CounsellorName', 'ApplicationFee', 'ProgramFee', 'IsOther'
+    'DashboardCode', 'CounsellorID', 'CounsellorName', 'ApplicationFee', 'ProgramFee', 'IsOther', 'CounsellorIDs'
   ],
   Dashboards: [
     'DashboardCode', 'DashboardName', 'FullFlow', 'Active'
@@ -84,11 +84,11 @@ var SHEET_SCHEMA = {
   ],
   Counselling: [
     'CounsellingID', 'CandidateID', 'CounsellorID', 'Date', 'InterestedProgram',
-    'RecommendedProgram', 'Expectations', 'Remarks', 'FeeDiscussion', 'Outcome', 'CreatedAt'
+    'RecommendedProgram', 'Expectations', 'Remarks', 'FeeDiscussion', 'Outcome', 'CreatedAt', 'CounsellorName'
   ],
   FollowUps: [
     'FollowUpID', 'CandidateID', 'AssignedTo', 'Date', 'Time', 'Type', 'Remarks',
-    'Outcome', 'NextDate', 'NextTime', 'Status', 'CreatedAt', 'UpdatedAt'
+    'Outcome', 'NextDate', 'NextTime', 'Status', 'CreatedAt', 'UpdatedAt', 'AssignedToName'
   ],
   L1Results: [
     'L1ID', 'CandidateID', 'ScheduledAt', 'Interviewer', 'AssessmentType',
@@ -121,6 +121,9 @@ var SHEET_SCHEMA = {
   Documents: [
     'DocumentID', 'CandidateID', 'Category', 'FileName', 'DriveFileID',
     'MimeType', 'SizeKB', 'UploadedBy', 'UploadedAt', 'FileURL'
+  ],
+  DeletedRecords: [
+    'DeletedID', 'DeletedAt', 'DeletedBy', 'DeletedByRole', 'Tab', 'RecordID', 'CandidateID', 'DashboardCode', 'Reason', 'RecordJSON'
   ],
   ActivityLogs: [
     'ActivityID', 'CandidateID', 'ActivityType', 'Description', 'UpdatedBy',
@@ -338,7 +341,7 @@ function publicCache_(key, producer) {
   var val = producer();
   try {
     var json = JSON.stringify(val === undefined ? null : val);
-    if (json.length < 90000) cache.put(key, json, 60);
+    if (json.length < 90000) cache.put(key, json, 600); // 10 min; every save through the website clears it at once
   } catch (e2) { /* too large to cache - fine */ }
   return val;
 }
@@ -363,7 +366,17 @@ function withLock_(fn) {
 
 function sendMail_(opts) {
   if (opts && opts.subject) opts.subject = String(opts.subject).replace(/[\r\n]+/g, ' ').slice(0, 200);
+  // During a save, e-mails wait until the data is written and the lock is released, so other people's saves are not held up.
+  if (CTX_.mailQueue) { CTX_.mailQueue.push(opts); return; }
   MailApp.sendEmail(opts);
+}
+
+function flushMailQueue_() {
+  var q = CTX_.mailQueue || [];
+  CTX_.mailQueue = null;
+  q.forEach(function (opts) {
+    try { MailApp.sendEmail(opts); } catch (e) { Logger.log('E-mail failed (' + (opts && opts.subject) + '): ' + e); }
+  });
 }
 
 function getSpreadsheet_() {
@@ -1065,12 +1078,14 @@ var ACTION_PERMISSIONS = {
   uploadStudentPhoto: ['*'],
   uploadStudentDocument: ['*'],
   getFormConfig: ['*'],
+  getRegistrationStatus: ['*'],
   getMasterLists: ['*'],
   getDashboards: ['*'],
   submitEmployabilityTest: ['*'],
   getSlotAvailability: ['*'],
   bookCounsellingSlot: ['*'],
   getEmployabilityTests: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
+  getResultsReport: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
   saveDashboard: ['Super Admin'],
   saveFormConfig: ['Super Admin'],
   saveMasterListItem: ['Super Admin'],
@@ -1080,8 +1095,9 @@ var ACTION_PERMISSIONS = {
   getCandidateById: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
   createCandidate: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR'],
   updateCandidate: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
-  deleteCandidate: ['Super Admin'],
+  deleteCandidate: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
   deleteHistoryRecord: ['Super Admin'],
+  archiveOldData: ['Super Admin'],
   checkDuplicateCandidate: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR'],
 
   getPrograms: ['*'],
@@ -1102,7 +1118,7 @@ var ACTION_PERMISSIONS = {
   getQuestions: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Candidate'],
   saveQuestion: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee'],
   bulkUploadQuestions: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee'],
-  deleteQuestion: ['Super Admin'],
+  deleteQuestion: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Finance Employee'],
   submitAssessment: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee', 'Candidate'],
   saveAssessmentResult: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee'],
   getAssessmentAttempts: ['Super Admin', 'Employee', 'Counsellor', 'Admin / HR', 'Trainer / Assessment Employee'],
@@ -1148,6 +1164,7 @@ var ACTION_MODULE_MAP = {
   getDashboardStats: 'dashboard',
   getCandidates: 'candidates',
   getCandidateById: 'candidates',
+  getResultsReport: 'candidates',
   createCandidate: 'enquiries',
   updateCandidate: 'candidates',
   deleteCandidate: 'candidates',
@@ -1341,6 +1358,7 @@ function handleRequest_(req) {
     var result;
     try {
       CTX_.restrict = null;
+      CTX_.mailQueue = isWrite ? [] : null;
       CTX_.dash = resolveDashCtx_(payload, isWrite);
       enforceDashAccess_(actor);
       result = dispatchAction_(action, payload, actor);
@@ -1351,6 +1369,7 @@ function handleRequest_(req) {
     } finally {
       if (lock) lock.releaseLock();
     }
+    flushMailQueue_(); // data is already saved; e-mails go out after the lock is free
     return jsonResponse_(true, result, null, 'OK');
   } catch (err) {
     return jsonResponse_(false, null, err.message || String(err), 'SERVER_ERROR');
@@ -1373,6 +1392,8 @@ function dispatchAction_(action, payload, actor) {
       return uploadStudentDocument_(Object.assign({}, payload, { Category: 'Candidate Photo' }));
     case 'uploadStudentDocument':
       return uploadStudentDocument_(payload);
+    case 'getRegistrationStatus':
+      return registrationStatus_();
     case 'getFormConfig':
       return publicCache_('pub_formcfg', getFormConfig_);
     case 'saveFormConfig':
@@ -1413,6 +1434,8 @@ function dispatchAction_(action, payload, actor) {
       return deleteCandidate_(payload, actor);
     case 'deleteHistoryRecord':
       return deleteHistoryRecord_(payload, actor);
+    case 'archiveOldData':
+      return archiveOldData_(payload, actor);
 
     // Master data
     case 'getPrograms':
@@ -1519,6 +1542,8 @@ function dispatchAction_(action, payload, actor) {
     // Logs, Reports & Settings
     case 'getActivityLogs':
       return getActivityLogs_(payload);
+    case 'getResultsReport':
+      return getResultsReport_(payload, actor);
     case 'getReports':
       return getReports_(payload, actor);
     case 'getReportSummary':
@@ -1651,6 +1676,7 @@ function saveProgram_(payload, actor) {
     DashboardCode: payload.DashboardCode !== undefined ? payload.DashboardCode : (existing ? existing.DashboardCode : ''),
     CounsellorID: payload.CounsellorID !== undefined ? payload.CounsellorID : (existing ? existing.CounsellorID : ''),
     CounsellorName: payload.CounsellorName !== undefined ? payload.CounsellorName : (existing ? existing.CounsellorName : ''),
+    CounsellorIDs: payload.CounsellorIDs !== undefined ? (Array.isArray(payload.CounsellorIDs) ? payload.CounsellorIDs.join(',') : String(payload.CounsellorIDs)) : (existing ? existing.CounsellorIDs || '' : ''),
     ApplicationFee: Number(payload.ApplicationFee !== undefined ? payload.ApplicationFee : (existing ? existing.ApplicationFee : 0)) || 0,
     ProgramFee: Number(payload.ProgramFee !== undefined ? payload.ProgramFee : (existing ? existing.ProgramFee : 0)) || 0,
     IsOther: payload.IsOther !== undefined ? payload.IsOther : (existing ? existing.IsOther : false)
@@ -1661,27 +1687,51 @@ function saveProgram_(payload, actor) {
   return appendObjectRow_('Programs', record);
 }
 
-/** Assigns one registered employee as counsellor of every course in a dashboard (one batch write). */
+/**
+ * Assigns one OR MORE registered employees as counsellors of every course in a dashboard (one batch write).
+ * payload.CounsellorIDs = array (or comma list); the first one is the primary counsellor (slots / CounselledBy).
+ * The dashboard is also added to each employee's own dashboards so they can open it.
+ */
 function assignDashboardCounsellor_(payload, actor) {
   var dash = String(payload.DashboardCode || '').trim();
   if (!dash) throw new Error('DashboardCode is required.');
-  var emp = null;
-  if (payload.CounsellorID) {
-    emp = readAllRows_('Employees').filter(function (e) { return e.EmployeeID === payload.CounsellorID; })[0];
-    if (!emp) throw new Error('Counsellor not found.');
-    if (String(emp.ApprovalStatus || 'Approved') !== 'Approved' || String(emp.Active).toLowerCase() === 'false') throw new Error('That employee is not an approved, active user.');
-  }
+  var ids = payload.CounsellorIDs !== undefined ? payload.CounsellorIDs : (payload.CounsellorID ? [payload.CounsellorID] : []);
+  if (!Array.isArray(ids)) ids = String(ids || '').split(',');
+  ids = ids.map(function (x) { return String(x).trim(); }).filter(function (x, i, arr) { return x && arr.indexOf(x) === i; });
+  var allEmps = readAllRows_('Employees');
+  var emps = ids.map(function (id) {
+    var e = allEmps.filter(function (x) { return x.EmployeeID === id; })[0];
+    if (!e) throw new Error('Counsellor not found: ' + id);
+    if (String(e.ApprovalStatus || 'Approved') !== 'Approved' || String(e.Active).toLowerCase() === 'false') throw new Error(e.Name + ' is not an approved, active user.');
+    return e;
+  });
   var overwrite = payload.overwrite !== false;
   var sheet = getSheet_('Programs');
   if (sheet.getLastRow() <= 1) return { updated: 0 };
   var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  var iDash = header.indexOf('DashboardCode'), iId = header.indexOf('CounsellorID'), iName = header.indexOf('CounsellorName');
+  if (header.indexOf('CounsellorIDs') === -1) { ensureHeaders_(sheet, SHEET_SCHEMA.Programs); header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]; }
+  var iDash = header.indexOf('DashboardCode'), iId = header.indexOf('CounsellorID'), iName = header.indexOf('CounsellorName'), iMulti = header.indexOf('CounsellorIDs');
   var rng = sheet.getRange(2, 1, sheet.getLastRow() - 1, header.length), vals = rng.getValues(), n = 0;
   vals.forEach(function (r) {
-    if (String(r[iDash]) === dash && (overwrite || !r[iId])) { r[iId] = emp ? emp.EmployeeID : ''; r[iName] = emp ? emp.Name : ''; n++; }
+    if (String(r[iDash]) === dash && (overwrite || !r[iId])) {
+      r[iId] = emps[0] ? emps[0].EmployeeID : '';
+      r[iName] = emps[0] ? emps[0].Name : '';
+      if (iMulti >= 0) r[iMulti] = ids.join(',');
+      n++;
+    }
   });
   if (n) rng.setValues(vals);
-  logActivity_('', 'Counsellor Assigned', (emp ? emp.Name : '(none)') + ' assigned to ' + n + ' course(s) of ' + dash, actor.name, '', '');
+  // let each counsellor see this dashboard
+  emps.forEach(function (e) {
+    if (e.Role === 'Super Admin' || e.Role === 'Admin / HR') return;
+    var cur = String(e.AssignedPrograms || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    if (cur.indexOf(dash) === -1) {
+      cur.push(dash);
+      updateObjectRow_('Employees', 'EmployeeID', e.EmployeeID, { AssignedPrograms: cur.join(',') });
+    }
+  });
+  if (emps.length) invalidateEmployeeCache_();
+  logActivity_('', 'Counsellor Assigned', (emps.length ? emps.map(function (e) { return e.Name; }).join(', ') : '(none)') + ' assigned to ' + n + ' course(s) of ' + dash, actor.name, '', '');
   return { updated: n };
 }
 
@@ -1694,6 +1744,7 @@ function deleteProgram_(payload, actor) {
   var rows = readAllRows_('Programs');
   for (var i = 0; i < rows.length; i++) {
     if (rows[i].ProgramCode === payload.ProgramCode) {
+      archiveDeleted_('Programs', rows[i], 'ProgramCode', actor, 'Program deleted');
       sheet.deleteRow(rows[i]._rowIndex);
       return { deleted: true, ProgramCode: payload.ProgramCode };
     }
@@ -1718,6 +1769,47 @@ function saveBankPartner_(payload, actor) {
     return updateObjectRow_('BankPartners', 'BankID', bankId, record);
   }
   return appendObjectRow_('BankPartners', record);
+}
+
+function empNameById_(id) {
+  if (!id) return '';
+  var e = readAllRows_('Employees').filter(function (x) { return x.EmployeeID === id; })[0];
+  return e ? String(e.Name || '') : '';
+}
+
+/**
+ * Keeps the programs' counsellor lists in step with the staff accounts: an approved, active counsellor / staff member is
+ * a counsellor of every course in the dashboards ticked on their account (and removed again when unticked / deactivated).
+ * The first counsellor of a course is its main one; a course with none falls back to the admin automatically.
+ */
+function syncEmployeeToPrograms_(emp) {
+  try {
+    if (!emp || !emp.EmployeeID) return;
+    var staff = emp.Role !== 'Super Admin' && emp.Role !== 'Admin / HR';
+    var live = staff && String(emp.ApprovalStatus || 'Approved') === 'Approved' && String(emp.Active).toLowerCase() !== 'false';
+    var assigned = live ? String(emp.AssignedPrograms || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean) : [];
+    var sheet = getSheet_('Programs');
+    if (sheet.getLastRow() <= 1) return;
+    var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    if (header.indexOf('CounsellorIDs') === -1) { ensureHeaders_(sheet, SHEET_SCHEMA.Programs); header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]; }
+    var iDash = header.indexOf('DashboardCode'), iId = header.indexOf('CounsellorID'), iName = header.indexOf('CounsellorName'), iMulti = header.indexOf('CounsellorIDs');
+    var rng = sheet.getRange(2, 1, sheet.getLastRow() - 1, header.length), vals = rng.getValues(), changed = false;
+    var emps = readAllRows_('Employees');
+    var nameOf = function (id) { var e = emps.filter(function (x) { return x.EmployeeID === id; })[0]; return e ? e.Name : ''; };
+    vals.forEach(function (r) {
+      var ids = String(r[iMulti] || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+      if (r[iId] && ids.indexOf(String(r[iId])) === -1) ids.unshift(String(r[iId]));
+      var has = ids.indexOf(emp.EmployeeID) !== -1, want = assigned.indexOf(String(r[iDash])) !== -1;
+      if (want && !has) ids.push(emp.EmployeeID);
+      else if (!want && has) ids = ids.filter(function (x) { return x !== emp.EmployeeID; });
+      else return;
+      r[iMulti] = ids.join(',');
+      r[iId] = ids[0] || '';
+      r[iName] = ids[0] ? (ids[0] === emp.EmployeeID ? emp.Name : nameOf(ids[0])) : '';
+      changed = true;
+    });
+    if (changed) { rng.setValues(vals); }
+  } catch (e) { Logger.log('syncEmployeeToPrograms_ failed: ' + e); }
 }
 
 function saveEmployee_(payload, actor) {
@@ -1747,11 +1839,13 @@ function saveEmployee_(payload, actor) {
   invalidateEmployeeCache_();
   if (existing) {
     var updated = updateObjectRow_('Employees', 'EmployeeID', empId, record);
+    syncEmployeeToPrograms_(record);
     delete updated.Password;
     if (payload.Password) sendPasswordChangedEmail_(record.Email, record.Name, 'reset by ' + actor.name + ' (' + actor.role + ')');
     return updated;
   }
   appendObjectRow_('Employees', record);
+  syncEmployeeToPrograms_(record);
   var safe = Object.assign({}, record);
   delete safe.Password;
   return safe;
@@ -1781,6 +1875,7 @@ function approveEmployee_(payload, actor) {
     ApprovedAt: nowIso_()
   });
   invalidateEmployeeCache_();
+  syncEmployeeToPrograms_(Object.assign({}, existing, updated, { ApprovalStatus: payload.ApprovalStatus, Active: approved, Role: payload.Role || existing.Role }));
   logActivity_('', 'Employee Approval', existing.Name + ' (' + existing.Email + ') ' + payload.ApprovalStatus + ' by ' + actor.name, actor.name, existing.ApprovalStatus || 'Pending', payload.ApprovalStatus);
   delete updated.Password;
   return updated;
@@ -2017,7 +2112,41 @@ function checkDuplicateCandidate_(payload) {
   return { hasDuplicate: matches.length > 0, matches: matches };
 }
 
+// ------------------------- Daily registration cap -------------------------
+
+var DEFAULT_DAILY_REG_LIMIT = 1500;
+
+function regDayKey_() {
+  return 'REGDAY_' + Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE || 'Asia/Kolkata', 'yyyyMMdd');
+}
+
+/** Online self-registrations accepted per day (Settings key DAILY_REG_LIMIT, default 1500). The day ends at midnight India time. */
+function registrationStatus_() {
+  var lim = Number(getSettingsMap_().DAILY_REG_LIMIT);
+  if (!lim || lim < 1) lim = DEFAULT_DAILY_REG_LIMIT;
+  var used = Number(PropertiesService.getScriptProperties().getProperty(regDayKey_()) || 0);
+  var open = used < lim;
+  var tz = APP_CONFIG.TIMEZONE || 'Asia/Kolkata';
+  var tomorrow = Utilities.formatDate(new Date(new Date().getTime() + 24 * 3600 * 1000), tz, 'dd MMM yyyy');
+  return {
+    open: open,
+    limit: lim,
+    message: open ? '' : 'Registrations for today are full. Please register after 12:00 AM (midnight) on ' + tomorrow + '. Thank you for your interest in Disciples Corporate School.'
+  };
+}
+
+function countRegistration_() {
+  var props = PropertiesService.getScriptProperties();
+  var key = regDayKey_();
+  props.setProperty(key, String(Number(props.getProperty(key) || 0) + 1));
+  props.getKeys().forEach(function (k) { if (k.indexOf('REGDAY_') === 0 && k !== key) props.deleteProperty(k); }); // keep only today's counter
+}
+
 function createCandidate_(payload, actor) {
+  if (actor && actor.role === 'Candidate') {
+    var regStatus = registrationStatus_();
+    if (!regStatus.open) throw new Error(regStatus.message);
+  }
   if (!payload.Name || !payload.Mobile || !payload.Email) {
     throw new Error('Candidate Name, Mobile, and Email are required.');
   }
@@ -2035,7 +2164,7 @@ function createCandidate_(payload, actor) {
   }
 
   var candidateId = generateCandidateId_();
-  var routing = resolveProgramCounsellor_(payload.ProgramCode);
+  var routing = resolveProgramCounsellor_(payload.ProgramCode, payload.CounselledBy);
   var now = nowIso_();
   var aadhaar = String(payload.AadhaarNo || payload.AadhaarLast4 || '').replace(/\D/g, '').slice(0, 12);
   var pan = String(payload.PANNumber || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
@@ -2064,7 +2193,7 @@ function createCandidate_(payload, actor) {
     MotherPhone: payload.MotherPhone || '',
     Address: payload.Address || '',
     Source: payload.Source || '',
-    CounselledBy: payload.CounselledBy || (routing.counsellor ? routing.counsellor.EmployeeID : ''),
+    CounselledBy: (actor.role === 'Candidate' ? '' : payload.CounselledBy) || (routing.counsellor ? routing.counsellor.EmployeeID : ''),
     ProgramEnquired: payload.ProgramEnquired || payload.ProgramInterested || '',
     ProgramSuggested: payload.ProgramSuggested || '',
     PreferredBatch: payload.PreferredBatch || '',
@@ -2082,7 +2211,7 @@ function createCandidate_(payload, actor) {
     Stream: payload.Stream || '',
     DashboardCode: (routing.program && routing.program.DashboardCode) || payload.DashboardCode || '',
     ProgramOther: payload.ProgramOther || '',
-    CounsellorName: routing.counsellor ? routing.counsellor.Name : '',
+    CounsellorName: (actor.role !== 'Candidate' && payload.CounselledBy) ? (empNameById_(payload.CounselledBy) || '') : (routing.counsellor ? routing.counsellor.Name : ''),
     ExtraFields: typeof payload.ExtraFields === 'string' ? payload.ExtraFields : JSON.stringify(payload.ExtraFields || {}),
     PhotoURL: '',
     AadhaarDocURL: '',
@@ -2096,10 +2225,15 @@ function createCandidate_(payload, actor) {
   };
 
   appendObjectRow_('Candidates', record);
+  if (actor && actor.role === 'Candidate') { try { countRegistration_(); } catch (cnt) { /* never block a saved registration */ } }
   try { CacheService.getScriptCache().put(candCacheKey_(candidateId), CTX_.dash && CTX_.dash !== '*' && dashBookId_(CTX_.dash) ? CTX_.dash : '-', 21600); } catch (cbErr) { /* ignore */ }
   // Drive folder is created lazily on the first upload (keeps registration fast under load)
   logActivity_(candidateId, 'Enquiry Registered', 'New candidate registered via Enquiry Form', actor.name, '', 'Enquiry');
-  // E-mails are sent once the student books a counselling slot (see bookCounsellingSlot_).
+  // Self-registration: the program's counsellor(s) get the candidate details; the candidate gets a full confirmation with counsellor, school and contact details.
+  if (actor && actor.role === 'Candidate') {
+    try { notifyCounsellorNewRegistration_(record, routing.program, routing.all); } catch (e1) { Logger.log('Counsellor e-mail failed: ' + e1); }
+    try { sendStudentConfirmation_(record, routing.all); } catch (e2) { Logger.log('Candidate e-mail failed: ' + e2); }
+  }
   return record;
 }
 
@@ -2117,6 +2251,7 @@ function updateCandidate_(payload, actor) {
   delete updates.CreatedBy;
   delete updates.CreatedAt;
 
+  if (updates.CounselledBy !== undefined && updates.CounselledBy !== existing.CounselledBy) updates.CounsellorName = empNameById_(updates.CounselledBy) || updates.CounsellorName || '';
   var updated = updateObjectRow_('Candidates', 'CandidateID', payload.CandidateID, updates);
 
   if (payload.PipelineStage && payload.PipelineStage !== existing.PipelineStage) {
@@ -2128,14 +2263,133 @@ function updateCandidate_(payload, actor) {
   return updated;
 }
 
+/**
+ * Every delete made in the website is copied here first (tab "DeletedRecords" of the main Google Sheet), so the admin can
+ * always see who deleted what and restore it by hand. Never throws away data silently.
+ */
+function archiveDeleted_(tab, row, idField, actor, reason) {
+  var ss = getSpreadsheet_();
+  var sh = ss.getSheetByName('DeletedRecords');
+  if (!sh) sh = ss.insertSheet('DeletedRecords');
+  ensureHeaders_(sh, SHEET_SCHEMA.DeletedRecords);
+  var copy = {};
+  Object.keys(row).forEach(function (k) { if (k.charAt(0) !== '_' && k !== 'Password') copy[k] = row[k]; });
+  appendObjectRow_('DeletedRecords', {
+    DeletedID: 'DEL-' + new Date().getTime() + '-' + Math.floor(Math.random() * 1000),
+    DeletedAt: nowIso_(),
+    DeletedBy: actor && actor.name || '',
+    DeletedByRole: actor && actor.role || '',
+    Tab: tab,
+    RecordID: row[idField] || '',
+    CandidateID: row.CandidateID || '',
+    DashboardCode: row.DashboardCode || (CTX_.dash && CTX_.dash !== '*' ? CTX_.dash : ''),
+    Reason: reason || '',
+    RecordJSON: JSON.stringify(copy).slice(0, 45000)
+  });
+}
+
 function deleteCandidate_(payload, actor) {
   if (!payload.CandidateID) throw new Error('CandidateID is required.');
   var sheet = getSheet_('Candidates');
   var row = readRowByKey_('Candidates', 'CandidateID', payload.CandidateID);
   if (!row) throw new Error('Candidate not found.');
+  archiveDeleted_('Candidates', row, 'CandidateID', actor, payload.reason);
   sheet.deleteRow(row._rowIndex);
   logActivity_(payload.CandidateID, 'Candidate Deleted', 'Candidate record deleted by ' + actor.name + (payload.reason ? ': ' + payload.reason : ''), actor.name, row.OverallStatus, 'Deleted');
   return { deleted: true, CandidateID: payload.CandidateID };
+}
+
+// ------------------------- Archive (keeps the live sheets small and fast) -------------------------
+
+var ARCHIVE_TABS = ['EmployabilityTests', 'Counselling', 'FollowUps', 'L1Results', 'L2Results', 'Offers', 'Payments', 'Joining',
+  'Training', 'TrainingMonthlyProgress', 'Documents', 'ActivityLogs', 'AssessmentAttempts', 'AssessmentAnswers'];
+
+function archiveCell_(v) {
+  return v instanceof Date ? Utilities.formatDate(v, APP_CONFIG.TIMEZONE || 'Asia/Kolkata', 'yyyy-MM-dd') : String(v === null || v === undefined ? '' : v);
+}
+
+function archiveWorkbook_(dryRun) {
+  var settings = getSettingsMap_();
+  var raw = String(settings.ARCHIVE_SHEET_ID || '').trim();
+  if (raw) {
+    var m = raw.match(/\/d\/([a-zA-Z0-9_-]+)/);
+    return SpreadsheetApp.openById(m ? m[1] : raw);
+  }
+  if (dryRun) return null;
+  var ss = SpreadsheetApp.create('Disciples ERP Archive ' + Utilities.formatDate(new Date(), APP_CONFIG.TIMEZONE || 'Asia/Kolkata', 'yyyy'));
+  upsertSetting_('ARCHIVE_SHEET_ID', ss.getId(), 'Google Sheet that receives archived (old) records. Put a new sheet ID here to start a fresh archive workbook.');
+  return ss;
+}
+
+/**
+ * Moves candidates untouched for N days (default 365) and ALL their related rows (tests, counselling, follow-ups, payments,
+ * documents, logs ...) from the live dashboard sheets to the archive workbook. dryRun (default true) only counts.
+ * Rows are written to the archive and checked BEFORE they are removed from the live sheet.
+ */
+function archiveOldData_(payload, actor) {
+  var days = Math.max(30, Number(payload.days) || 365);
+  var dryRun = payload.dryRun !== false;
+  var cutoff = Utilities.formatDate(new Date(new Date().getTime() - days * 86400000), APP_CONFIG.TIMEZONE || 'Asia/Kolkata', 'yyyy-MM-dd');
+  var archive = archiveWorkbook_(dryRun);
+  var stamp = nowIso_();
+  var totals = {}, candTotal = 0;
+  CTX_.restrict = null;
+  dataBookCodes_().forEach(function (code) {
+    withDash_(code, function () {
+      var ss = getDataSpreadsheet_(code);
+      var cSheet = ss.getSheetByName('Candidates');
+      if (!cSheet || cSheet.getLastRow() < 2) return;
+      var cVals = cSheet.getDataRange().getValues();
+      var cH = cVals[0], iId = cH.indexOf('CandidateID');
+      var iUp = cH.indexOf('UpdatedAt'), iCr = cH.indexOf('CreatedAt'), iEn = cH.indexOf('EnquiryDate');
+      var old = {};
+      var cKeep = [cVals[0]], cMove = [];
+      for (var r = 1; r < cVals.length; r++) {
+        var row = cVals[r];
+        var last = archiveCell_(row[iUp] || row[iCr] || row[iEn]).slice(0, 10);
+        if (row[iId] && last && last < cutoff) { old[row[iId]] = true; cMove.push(row); } else cKeep.push(row);
+      }
+      if (!cMove.length) return;
+      candTotal += cMove.length;
+      var plan = [{ tab: 'Candidates', sheet: cSheet, header: cH, keep: cKeep, move: cMove }];
+      var attemptIds = {};
+      ARCHIVE_TABS.forEach(function (tab) {
+        var sh = ss.getSheetByName(tab);
+        if (!sh || sh.getLastRow() < 2) return;
+        var v = sh.getDataRange().getValues(), h = v[0], ci = h.indexOf('CandidateID'), ai = h.indexOf('AttemptID');
+        var keep = [v[0]], move = [];
+        for (var i = 1; i < v.length; i++) {
+          var mine = ci >= 0 ? old[v[i][ci]] : (ai >= 0 && attemptIds[v[i][ai]]);
+          if (mine) { move.push(v[i]); if (tab === 'AssessmentAttempts') attemptIds[v[i][h.indexOf('AttemptID')]] = true; } else keep.push(v[i]);
+        }
+        if (move.length) plan.push({ tab: tab, sheet: sh, header: h, keep: keep, move: move });
+      });
+      plan.forEach(function (p) { totals[p.tab] = (totals[p.tab] || 0) + p.move.length; });
+      if (dryRun) return;
+      plan.forEach(function (p) {
+        var aSheet = archive.getSheetByName(p.tab);
+        var head = ['ArchivedAt', 'Book'].concat(p.header);
+        if (!aSheet) { aSheet = archive.insertSheet(p.tab); aSheet.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold'); aSheet.setFrozenRows(1); }
+        var start = aSheet.getLastRow() + 1;
+        var out = p.move.map(function (row) { return [stamp, code || 'main'].concat(row.map(function (c) { return c instanceof Date ? archiveCell_(c) : c; })); });
+        aSheet.getRange(start, 1, out.length, head.length).setValues(out);
+        SpreadsheetApp.flush();
+        if (aSheet.getLastRow() < start + out.length - 1) throw new Error('Archive check failed for ' + p.tab + ' - nothing was removed.');
+      });
+      // only now remove the archived rows from the live sheets
+      plan.forEach(function (p) {
+        var cols = p.header.length, rows = p.sheet.getLastRow() - 1;
+        if (rows > 0) p.sheet.getRange(2, 1, rows, cols).clearContent();
+        var kept = p.keep.slice(1);
+        if (kept.length) p.sheet.getRange(2, 1, kept.length, cols).setValues(kept);
+      });
+    });
+  });
+  if (!dryRun && candTotal) {
+    logActivity_('', 'Data Archived', candTotal + ' candidate(s) older than ' + days + ' days moved to the archive workbook', actor.name, '', '');
+    bumpBookMapVersion_();
+  }
+  return { dryRun: dryRun, days: days, cutoff: cutoff, candidates: candTotal, rows: totals, archiveUrl: archive ? archive.getUrl() : '' };
 }
 
 /** Super Admin only: removes one counselling / follow-up / L1 / L2 history entry. */
@@ -2146,19 +2400,35 @@ function deleteHistoryRecord_(payload, actor) {
   var sheetName = map[field][0];
   var row = readRowByKey_(sheetName, field, payload[field]);
   if (!row) throw new Error('Record not found (it may already be deleted).');
+  archiveDeleted_(sheetName, row, field, actor, 'History entry deleted');
   getSheet_(sheetName).deleteRow(row._rowIndex);
   if (row.CandidateID) logActivity_(row.CandidateID, map[field][1] + ' Deleted', map[field][1] + ' ' + payload[field] + ' deleted by ' + actor.name, actor.name, '', '');
   return { deleted: true, id: payload[field] };
 }
 
+/**
+ * Each dashboard shows only its own candidates: a row is kept only when its DashboardCode is the selected dashboard
+ * (or, for "all my dashboards", one of the user's dashboards). Guards against any row stored in the wrong sheet.
+ */
+function filterByDashboard_(rows) {
+  var dash = CTX_.dash;
+  if (dash && dash !== '*') return rows.filter(function (c) { return !c.DashboardCode || String(c.DashboardCode) === String(dash); });
+  if (dash === '*' && CTX_.restrict) return rows.filter(function (c) { return CTX_.restrict.indexOf(String(c.DashboardCode)) !== -1; });
+  return rows;
+}
+
 function filterCandidatesByRole_(rows, actor) {
   if (!actor) return [];
+  rows = filterByDashboard_(rows);
   if (actor.role === 'Super Admin' || actor.role === 'Admin / HR' || actor.role === 'Employee' || actor.role === 'Finance Employee') {
     return rows;
   }
   if (actor.role === 'Counsellor') {
+    // own candidates + unassigned ones + those that were parked with the admin (registered before a counsellor existed)
+    var adminIds = {};
+    getEmployeesCached_().forEach(function (e) { if (e.Role === 'Super Admin') { adminIds[e.EmployeeID] = 1; adminIds[e.Name] = 1; } });
     return rows.filter(function (c) {
-      return !c.CounselledBy || c.CounselledBy === actor.employeeId || c.CounselledBy === actor.name;
+      return !c.CounselledBy || c.CounselledBy === actor.employeeId || c.CounselledBy === actor.name || adminIds[c.CounselledBy];
     });
   }
   if (actor.role === 'Trainer / Assessment Employee') {
@@ -2357,6 +2627,7 @@ function deleteQuestion_(payload, actor) {
   for (var i = 0; i < rows.length; i++) {
     if (rows[i].QuestionID === payload.QuestionID) {
       var asmId = rows[i].AssessmentID;
+      archiveDeleted_('Questions', rows[i], 'QuestionID', actor, 'Question deleted');
       sheet.deleteRow(rows[i]._rowIndex);
       recomputeAssessmentTotalMarks_(asmId);
       return { deleted: true, QuestionID: payload.QuestionID };
@@ -2562,6 +2833,7 @@ function createCounselling_(payload, actor) {
     Outcome: payload.Outcome || 'Interested',
     CreatedAt: nowIso_()
   };
+  rec.CounsellorName = empNameById_(rec.CounsellorID) || (rec.CounsellorID === actor.employeeId ? actor.name : '');
 
   appendObjectRow_('Counselling', rec);
 
@@ -2571,6 +2843,7 @@ function createCounselling_(payload, actor) {
     var nextOverall = rec.Outcome === 'Not Interested' || rec.Outcome === 'Rejected' ? 'Rejected' : cand.OverallStatus;
     updateObjectRow_('Candidates', 'CandidateID', payload.CandidateID, {
       CounselledBy: rec.CounsellorID,
+      CounsellorName: rec.CounsellorName || cand.CounsellorName,
       ProgramSuggested: rec.RecommendedProgram || cand.ProgramSuggested,
       PipelineStage: nextStage,
       OverallStatus: nextOverall,
@@ -2625,6 +2898,7 @@ function createFollowUp_(payload, actor) {
     CreatedAt: now,
     UpdatedAt: now
   };
+  rec.AssignedToName = empNameById_(rec.AssignedTo) || (rec.AssignedTo === actor.employeeId ? actor.name : '');
   appendObjectRow_('FollowUps', rec);
   updateObjectRow_('Candidates', 'CandidateID', payload.CandidateID, {
     PipelineStage: 'Follow-up',
@@ -3098,7 +3372,7 @@ function getDashboardStats_(payload, actor) {
   var cands = filterCandidatesByRole_(readColumns_('Candidates', [
     'CandidateID', 'EnquiryDate', 'CreatedAt', 'UpdatedAt', 'TestScore', 'SlotDate', 'SlotTime', 'OverallStatus',
     'PipelineStage', 'CounselledBy', 'Name', 'Mobile', 'ProgramInterested', 'CounsellorName',
-    'ApplicationFeeStatus', 'TrainingStatus'
+    'ApplicationFeeStatus', 'TrainingStatus', 'DashboardCode'
   ]), actor);
   var visible = {};
   cands.forEach(function (c) { visible[c.CandidateID] = true; });
@@ -3470,12 +3744,12 @@ function seedMasterData_() {
 function ensureDefaultSettings_() {
   var defaults = [
     ['FORM_CONFIG_JSON', '', 'Student registration form definition (edited in ERP > Form Builder)'],
-    ['SEND_COUNSELLOR_EMAIL', 'true', 'E-mail the program counsellor when a student registers / finishes the test'],
+    ['SEND_COUNSELLOR_EMAIL', 'true', 'E-mail the program counsellor when a candidate registers / finishes the test'],
     ['SEND_STUDENT_EMAIL', 'true', 'Send a confirmation e-mail to the student'],
     ['DEFAULT_COUNSELLOR_EMAIL', '', 'Fallback e-mail when a program has no counsellor assigned (blank = script owner)'],
     ['ERP_URL', 'https://enquiry.disciplesindia.com/#/login', 'Public URL of the ERP (used for the button in e-mails), e.g. https://enquiry.disciplesindia.com/#/login'],
     ['MAIL_SENDER_NAME', 'Disciples Corporate School', 'Display name used in outgoing e-mails'],
-    ['MAIL_REPLY_TO', '', 'Reply-To address for student e-mails (blank = script owner)'],
+    ['MAIL_REPLY_TO', '', 'Reply-To address for candidate e-mails (blank = script owner)'],
     ['SLOT_TIMES', DEFAULT_SLOT_TIMES, 'Bookable 1-hour slots as start-end (24h), comma separated. 13:00-14:00 lunch break is NOT bookable'],
     ['SLOT_LUNCH_START', '13:00', 'Lunch break start - no slots'],
     ['SLOT_LUNCH_END', '14:00', 'Lunch break end'],
@@ -3606,6 +3880,7 @@ function deleteMasterListItem_(payload, actor) {
   for (var i = rows.length - 1; i >= 0; i--) {
     var r = rows[i];
     if (r.ListName === payload.ListName && String(r.Value) === String(payload.Value) && String(r.Extra || '') === String(payload.Extra || '')) {
+      archiveDeleted_('MasterLists', r, 'Value', actor, 'List item deleted');
       sheet.deleteRow(r._rowIndex);
       return { deleted: true };
     }
@@ -3623,14 +3898,44 @@ function adminContact_() {
   return admins[0] || null;
 }
 
-function resolveProgramCounsellor_(programCode) {
-  var program = readAllRows_('Programs').filter(function (p) { return p.ProgramCode === programCode; })[0] || null;
-  var counsellor = null;
-  if (program && program.CounsellorID) {
-    counsellor = readAllRows_('Employees').filter(function (e) { return e.EmployeeID === program.CounsellorID && String(e.Active).toLowerCase() !== 'false'; })[0] || null;
+/**
+ * Counsellors of one program: the ones ticked on the course PLUS every approved, active counsellor / staff member who has the
+ * course's dashboard on their account. Nobody -> the admin. Read live from the Employees sheet, so a newly approved
+ * counsellor shows up on the form at once.
+ */
+function programCounsellorList_(program, emps, admin) {
+  var byId = {};
+  emps.forEach(function (e) { byId[e.EmployeeID] = e; });
+  var ok = function (e) { return e && String(e.Active).toLowerCase() !== 'false' && String(e.ApprovalStatus || 'Approved') === 'Approved'; };
+  var ids = [];
+  var add = function (id) { id = String(id || '').trim(); if (id && ids.indexOf(id) === -1) ids.push(id); };
+  if (program) {
+    add(program.CounsellorID);
+    String(program.CounsellorIDs || '').split(',').forEach(add);
+    var dash = String(program.DashboardCode || '');
+    if (dash) {
+      emps.forEach(function (e) {
+        if (e.Role === 'Super Admin' || e.Role === 'Admin / HR' || !ok(e)) return;
+        var mine = String(e.AssignedPrograms || '').split(',').map(function (x) { return x.trim(); });
+        if (mine.indexOf(dash) !== -1) add(e.EmployeeID);
+      });
+    }
   }
-  if (!counsellor) counsellor = adminContact_(); // no counsellor / staff for this dashboard -> the admin takes the counselling
-  return { program: program, counsellor: counsellor };
+  var list = ids.map(function (id) { return byId[id]; }).filter(ok);
+  // an admin ticked on the course stays only when no real counsellor exists
+  var staff = list.filter(function (e) { return e.Role !== 'Super Admin'; });
+  if (staff.length) list = staff;
+  if (!list.length && admin) list = [admin];
+  return list;
+}
+
+/** chosenId: the counsellor the candidate picked (only honoured when it belongs to the program). */
+function resolveProgramCounsellor_(programCode, chosenId) {
+  var program = readAllRows_('Programs').filter(function (p) { return p.ProgramCode === programCode; })[0] || null;
+  var all = programCounsellorList_(program, readAllRows_('Employees'), adminContact_());
+  var chosen = chosenId ? all.filter(function (e) { return e.EmployeeID === chosenId; })[0] : null;
+  if (chosen) return { program: program, counsellor: chosen, all: [chosen] };
+  return { program: program, counsellor: all[0] || null, all: all };
 }
 
 function assertStudentWindow_(candidateId) {
@@ -3681,12 +3986,40 @@ function submitEmployabilityTest_(payload, actor) {
   updateObjectRow_('Candidates', 'CandidateID', cand.CandidateID, upd);
   logActivity_(cand.CandidateID, 'Employability Test', 'Free employability test completed: ' + rec.Percentage + '%', 'Student Self-Registration', 'Enquiry', 'Assessment');
   if (cand.SlotDate) {
-    var sinfo = resolveProgramCounsellor_(cand.ProgramCode);
+    var sinfo = resolveProgramCounsellor_(cand.ProgramCode, cand.CounselledBy);
     var sd = slotCell_(cand.SlotDate, true), st = slotCell_(cand.SlotTime, false);
-    try { notifyCounsellorBooking_(cand, sinfo.counsellor, rec, sd, st); } catch (e) { Logger.log('Counsellor e-mail failed: ' + e); }
-    try { sendStudentBooking_(cand, sinfo.counsellor, rec, sd, st); } catch (e2) { Logger.log('Student e-mail failed: ' + e2); }
+    try { notifyCounsellorBooking_(cand, sinfo.all, rec, sd, st); } catch (e) { Logger.log('Counsellor e-mail failed: ' + e); }
+    try { sendStudentBooking_(cand, sinfo.all, rec, sd, st); } catch (e2) { Logger.log('Student e-mail failed: ' + e2); }
   }
   return rec;
+}
+
+/** Employability-test results joined with candidate details (no Aadhaar / PAN) for the Results tab and its download. */
+function getResultsReport_(payload, actor) {
+  payload = payload || {};
+  var from = payload.fromDate || '', to = payload.toDate || '';
+  var cands = filterCandidatesByRole_(readAllRows_('Candidates'), actor).filter(function (c) {
+    var d = String(c.EnquiryDate || '').slice(0, 10);
+    if (from && d < from) return false;
+    if (to && d > to) return false;
+    if (payload.programCode && c.ProgramCode !== payload.programCode) return false;
+    return true;
+  });
+  var tests = {};
+  readAllRows_('EmployabilityTests').forEach(function (t) { tests[t.CandidateID] = t; });
+  return cands.map(function (c) {
+    var t = tests[c.CandidateID];
+    return {
+      CandidateID: c.CandidateID, EnquiryDate: String(c.EnquiryDate || '').slice(0, 10), Name: c.Name, Mobile: c.Mobile, WhatsAppNo: c.WhatsAppNo,
+      Email: c.Email, Gender: c.Gender, DOB: String(c.DOB || '').slice(0, 10), College: c.College, Qualification: c.Qualification, Stream: c.Stream, Address: c.Address,
+      Dashboard: c.DashboardCode, ProgramCode: c.ProgramCode, Program: c.ProgramInterested, Counsellor: c.CounsellorName || empNameById_(c.CounselledBy),
+      CounsellingSlot: c.SlotDate ? (slotCell_(c.SlotDate, true) + ' ' + slotCell_(c.SlotTime, false)) : '',
+      Stage: c.PipelineStage, Status: c.OverallStatus,
+      TestTaken: t ? 'Yes' : 'No', ScorePercent: t ? Number(t.Percentage) : '', Correct: t ? t.Correct : '', TotalQuestions: t ? t.TotalQuestions : '',
+      Communication: t ? t.Communication : '', GeneralAwareness: t ? t.GeneralAwareness : '', InterviewSkills: t ? t.InterviewSkills : '', Aptitude: t ? t.Aptitude : '',
+      TestSubmittedAt: t ? String(t.SubmittedAt || '') : ''
+    };
+  });
 }
 
 function getEmployabilityTests_(payload) {
@@ -3710,25 +4043,45 @@ function htmlEscape_(v) {
 }
 
 var MAIL_ADDRESS_DEFAULT = "Disciples Corporate School\n#3444, 'Karma Koushalya Bhavan', Service Road, Opp. Attiguppe Metro Station, 2nd Stage Vijaynagar, Bengaluru - 560040.";
-var MAIL_LOGO_DEFAULT = 'https://enquiry.disciplesindia.com/assets/dcs-wordmark.png';
+var MAIL_CONTACT_DEFAULT = '9986299159 / 9964901444';
+var MAIL_LOGO_DEFAULT = 'https://enquiry.disciplesindia.com/assets/dcs-seal.png';
+var MAIL_LOGO2_DEFAULT = 'https://enquiry.disciplesindia.com/assets/disciples-india-logo.png';
+var MAIL_SITE_URL = 'https://www.disciplesindia.com';
 
 /** Counsellor line shown in every e-mail: name, mobile number and e-mail of the counsellor of the candidate's program. */
 function counsellorBlock_(counsellor) {
-  if (!counsellor || (!counsellor.Name && !counsellor.Phone)) return '';
-  var bits = [];
-  if (counsellor.Phone) bits.push('<a href="tel:' + htmlEscape_(String(counsellor.Phone).replace(/[^\d+]/g, '')) + '" style="color:#0f2a52;text-decoration:none;font-weight:700">' + htmlEscape_(counsellor.Phone) + '</a>');
-  if (counsellor.Email) bits.push('<a href="mailto:' + htmlEscape_(counsellor.Email) + '" style="color:#0f2a52;text-decoration:none">' + htmlEscape_(counsellor.Email) + '</a>');
+  var list = Array.isArray(counsellor) ? counsellor.filter(Boolean) : (counsellor ? [counsellor] : []);
+  if (!list.length) list = [{}];
+  var adm = null;
+  list = list.map(function (c) {
+    if (c.Name && c.Phone) return c;
+    if (adm === null) { try { adm = adminContact_() || false; } catch (e) { adm = false; } }
+    return {
+      Name: c.Name || (adm && adm.Name) || 'Disciples Corporate School',
+      Phone: c.Phone || (adm && adm.Phone) || String(getSettingsMap_().MAIL_CONTACT || MAIL_CONTACT_DEFAULT).split('/')[0].trim(),
+      Email: c.Email || (adm && adm.Email) || ''
+    };
+  });
+  var rows = list.map(function (c) {
+    var bits = [];
+    if (c.Phone) bits.push('<a href="tel:' + htmlEscape_(String(c.Phone).replace(/[^\d+]/g, '')) + '" style="color:#0f2a52;text-decoration:none;font-weight:700">' + htmlEscape_(c.Phone) + '</a>');
+    if (c.Email) bits.push('<a href="mailto:' + htmlEscape_(c.Email) + '" style="color:#0f2a52;text-decoration:none">' + htmlEscape_(c.Email) + '</a>');
+    return '<div style="margin-top:6px"><div style="font-weight:700;color:#0f172a">' + htmlEscape_(c.Name) + '</div>' +
+      (bits.length ? '<div>' + bits.join(' &nbsp;|&nbsp; ') + '</div>' : '') + '</div>';
+  }).join('');
   return '<div style="margin-top:18px;padding:12px 14px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;font-size:13px;color:#334155;line-height:1.6">' +
-    '<div style="font-size:11px;color:#9a3412;font-weight:700;text-transform:uppercase;letter-spacing:.04em">Your counsellor</div>' +
-    '<div style="font-weight:700;color:#0f172a">' + htmlEscape_(counsellor.Name || 'Disciples Corporate School') + '</div>' +
-    (bits.length ? '<div>' + bits.join(' &nbsp;|&nbsp; ') + '</div>' : '') + '</div>';
+    '<div style="font-size:11px;color:#9a3412;font-weight:700;text-transform:uppercase;letter-spacing:.04em">' + (list.length > 1 ? 'Your counsellors' : 'Your counsellor') + '</div>' + rows + '</div>';
 }
 
 function emailLayout_(heading, intro, rows, buttonLabel, buttonUrl, footerNote, counsellor) {
   var settings = getSettingsMap_();
   var org = htmlEscape_(settings.MAIL_SENDER_NAME || APP_CONFIG.ORGANIZATION_NAME);
-  var logo = htmlEscape_(settings.MAIL_LOGO_URL || MAIL_LOGO_DEFAULT);
+  var logo = htmlEscape_(MAIL_LOGO_DEFAULT), logo2 = htmlEscape_(MAIL_LOGO2_DEFAULT), site = htmlEscape_(MAIL_SITE_URL);
   var address = htmlEscape_(settings.MAIL_ADDRESS || MAIL_ADDRESS_DEFAULT).replace(/\n/g, '<br>');
+  var contact = String(settings.MAIL_CONTACT || MAIL_CONTACT_DEFAULT).split('/').map(function (n) {
+    n = n.trim();
+    return '<a href="tel:' + htmlEscape_(n.replace(/[^\d+]/g, '')) + '" style="color:#ffffff;text-decoration:none">' + htmlEscape_(n) + '</a>';
+  }).join(' / ');
   var tr = rows.map(function (r) {
     return '<tr><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#64748b;font-size:13px;width:38%">' + htmlEscape_(r[0]) +
       '</td><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#0f172a;font-size:13px;font-weight:600">' + htmlEscape_(r[1] || '—') + '</td></tr>';
@@ -3738,7 +4091,7 @@ function emailLayout_(heading, intro, rows, buttonLabel, buttonUrl, footerNote, 
     : '';
   return '<div style="background:#f1f5f9;padding:24px 12px;font-family:Segoe UI,Arial,sans-serif">' +
     '<div style="max-width:620px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">' +
-    '<div style="background:#ffffff;padding:16px 24px;border-bottom:3px solid #ea580c"><img src="' + logo + '" alt="' + org + '" width="300" style="display:block;max-width:100%;height:auto;border:0"></div>' +
+    '<div style="background:#ffffff;padding:14px 24px;border-bottom:3px solid #ea580c"><a href="' + site + '" style="text-decoration:none"><table role="presentation" style="border-collapse:collapse"><tr><td style="padding-right:12px"><img src="' + logo + '" alt="Disciples Corporate School" width="76" height="76" style="display:block;border:0"></td><td style="padding-right:14px"><img src="' + logo2 + '" alt="Disciples India" width="72" height="72" style="display:block;border:0;border-radius:12px"></td><td style="font-family:Segoe UI,Arial,sans-serif"><div style="font-size:17px;font-weight:700;color:#0f2a52">' + org + '</div><div style="font-size:12px;color:#ea580c;font-weight:600">Aspire to excel</div></td></tr></table></a></div>' +
     '<div style="padding:24px"><h2 style="margin:0 0 10px;color:#0f172a;font-size:18px">' + htmlEscape_(heading) + '</h2>' +
     '<p style="margin:0 0 16px;color:#334155;font-size:14px;line-height:1.55">' + intro + '</p>' +
     '<table style="width:100%;border-collapse:collapse;border:1px solid #e5e7eb;border-radius:8px">' + tr + '</table>' + btn +
@@ -3746,14 +4099,23 @@ function emailLayout_(heading, intro, rows, buttonLabel, buttonUrl, footerNote, 
     (footerNote ? '<p style="margin:18px 0 0;color:#64748b;font-size:12px;line-height:1.5">' + footerNote + '</p>' : '') +
     '</div><div style="background:#0f2a52;padding:14px 24px;color:#cbd5e1;font-size:12px;line-height:1.6">' +
     '<div style="color:#ffffff;font-weight:700;font-size:13px">' + address.split('<br>')[0] + '</div>' + address.split('<br>').slice(1).join('<br>') +
+    '<div style="margin-top:6px;color:#ffffff;font-weight:600">Contact: ' + contact + '</div>' +
     '</div></div></div>';
 }
 
 function counsellorEmailFor_(counsellor) {
   var settings = getSettingsMap_();
-  if (counsellor && counsellor.Email) return String(counsellor.Email);
+  var list = Array.isArray(counsellor) ? counsellor : (counsellor ? [counsellor] : []);
+  var emails = [];
+  list.forEach(function (c) { if (c && c.Email && emails.indexOf(String(c.Email)) === -1) emails.push(String(c.Email)); });
+  if (emails.length) return emails.join(',');
   if (settings.DEFAULT_COUNSELLOR_EMAIL) return String(settings.DEFAULT_COUNSELLOR_EMAIL);
   try { return Session.getEffectiveUser().getEmail(); } catch (e) { return ''; }
+}
+function counsellorGreeting_(counsellor) {
+  var list = Array.isArray(counsellor) ? counsellor.filter(Boolean) : (counsellor ? [counsellor] : []);
+  if (list.length === 1 && list[0].Name) return 'Dear ' + htmlEscape_(list[0].Name) + ',';
+  return list.length > 1 ? 'Dear team,' : 'Hello,';
 }
 
 function notifyCounsellorNewRegistration_(cand, program, counsellor) {
@@ -3761,10 +4123,10 @@ function notifyCounsellorNewRegistration_(cand, program, counsellor) {
   var settings = getSettingsMap_();
   var to = counsellorEmailFor_(counsellor);
   if (!to) return;
-  var greeting = counsellor && counsellor.Name ? 'Dear ' + htmlEscape_(counsellor.Name) + ',' : 'Hello,';
+  var greeting = counsellorGreeting_(counsellor);
   var html = emailLayout_(
-    'New student registration - counselling required',
-    greeting + '<br><br>A student has <b>completed the online registration</b> for <b>' + htmlEscape_(cand.ProgramInterested) +
+    'New candidate registration - counselling required',
+    greeting + '<br><br>A candidate has <b>completed the online registration</b> for <b>' + htmlEscape_(cand.ProgramInterested) +
       '</b>. Please take the counselling session, finalise the enrolment and update the follow-up in the ERP.',
     [
       ['Candidate ID', cand.CandidateID],
@@ -3780,7 +4142,7 @@ function notifyCounsellorNewRegistration_(cand, program, counsellor) {
     ],
     'Open candidate in ERP',
     settings.ERP_URL || '',
-    'Test result and uploaded documents will appear on the candidate profile once the student completes the next steps.',
+    'Test result and uploaded documents will appear on the candidate profile once the candidate completes the next steps.',
     counsellor
   );
   sendMail_({
@@ -3795,12 +4157,12 @@ function notifyCounsellorNewRegistration_(cand, program, counsellor) {
 function notifyCounsellorTestResult_(cand, test) {
   if (!mailEnabled_('SEND_COUNSELLOR_EMAIL')) return;
   var settings = getSettingsMap_();
-  var info = resolveProgramCounsellor_(cand.ProgramCode);
-  var to = counsellorEmailFor_(info.counsellor);
+  var info = resolveProgramCounsellor_(cand.ProgramCode, cand.CounselledBy);
+  var to = counsellorEmailFor_(info.all);
   if (!to) return;
   var html = emailLayout_(
     'Free Employability Test completed',
-    '<b>' + htmlEscape_(cand.Name) + '</b> (' + htmlEscape_(cand.CandidateID) + ') has completed the free employability test. Please review the score and contact the student for counselling.',
+    '<b>' + htmlEscape_(cand.Name) + '</b> (' + htmlEscape_(cand.CandidateID) + ') has completed the free employability test. Please review the score and contact the candidate for counselling.',
     [
       ['Overall score', test.Percentage + ' / 100 (' + test.Correct + ' of ' + test.TotalQuestions + ' correct)'],
       ['Communication English', test.Communication + ' / 5'],
@@ -3813,7 +4175,7 @@ function notifyCounsellorTestResult_(cand, test) {
     'Open candidate in ERP',
     settings.ERP_URL || '',
     '',
-    info.counsellor
+    info.all
   );
   sendMail_({
     to: to,
@@ -3834,8 +4196,13 @@ function sendStudentConfirmation_(cand, counsellor) {
       '. Please keep your Candidate ID safe. Our counsellor will contact you shortly.',
     [
       ['Candidate ID', cand.CandidateID],
-      ['Program', cand.ProgramInterested],
-      ['Counselling', 'Our counsellor will contact you shortly']
+      ['Name', cand.Name],
+      ['Mobile / WhatsApp', cand.Mobile + ' / ' + (cand.WhatsAppNo || cand.Mobile)],
+      ['Email', cand.Email],
+      ['Program', cand.ProgramInterested + (cand.ProgramOther ? ' (' + cand.ProgramOther + ')' : '')],
+      ['Highest qualification', (cand.Qualification || '') + (cand.Stream ? ' - ' + cand.Stream : '')],
+      ['College', cand.College],
+      ['Next steps', 'Free Employability Test, then book your counselling slot']
     ],
     '',
     '',
@@ -3955,15 +4322,16 @@ function buildSlotDays_(cfg, counsellorId, excludeCandidateId) {
 }
 
 function getProgramsWithContacts_() {
-  var emps = {};
-  readAllRows_('Employees').forEach(function (e) { emps[e.EmployeeID] = e; });
+  var emps = readAllRows_('Employees');
   var admin = adminContact_();
   return readAllRows_('Programs').map(function (p) {
-    var e = p.CounsellorID ? emps[p.CounsellorID] : null;
-    if (!e || String(e.Active).toLowerCase() === 'false') e = admin; // fallback: admin
-    p.CounsellorName = (e && e.Name) || p.CounsellorName || '';
+    var list = programCounsellorList_(p, emps, admin);
+    var e = list[0] || null;
+    p.CounsellorID = e ? e.EmployeeID : '';
+    p.CounsellorName = e ? e.Name : (p.CounsellorName || '');
     p.CounsellorPhone = e ? String(e.Phone || '') : '';
     p.CounsellorEmail = e ? String(e.Email || '') : '';
+    p.Counsellors = list.map(function (x) { return { EmployeeID: x.EmployeeID, Name: x.Name, Phone: String(x.Phone || ''), Email: String(x.Email || ''), IsAdmin: x.Role === 'Super Admin' }; });
     return p;
   });
 }
@@ -3971,7 +4339,7 @@ function getProgramsWithContacts_() {
 function getSlotAvailability_(payload) {
   if (!payload.CandidateID) {
     // Used by the registration form BEFORE the student is registered: availability of the program's counsellor
-    var info = resolveProgramCounsellor_(payload.ProgramCode);
+    var info = resolveProgramCounsellor_(payload.ProgramCode, payload.CounsellorID);
     var pre = buildSlotDays_(slotSettings_(), info.counsellor ? info.counsellor.EmployeeID : '', '');
     pre.counsellorName = info.counsellor ? info.counsellor.Name : '';
     return pre;
@@ -4000,12 +4368,12 @@ function bookCounsellingSlot_(payload) {
       UpdatedBy: 'Student Self-Registration', UpdatedAt: nowIso_()
     });
     logActivity_(cand.CandidateID, 'Slot Booked', 'Counselling slot ' + payload.SlotDate + ' ' + payload.SlotTime, 'Student Self-Registration', '', '');
-    var info = resolveProgramCounsellor_(cand.ProgramCode);
+    var info = resolveProgramCounsellor_(cand.ProgramCode, cand.CounselledBy);
     var test = readAllRows_('EmployabilityTests').filter(function (t) { return t.CandidateID === cand.CandidateID; })[0] || null;
     // E-mails carry the test score, so when the slot is booked BEFORE the test they are sent when the test is submitted.
     if (test) {
-      try { notifyCounsellorBooking_(cand, info.counsellor, test, payload.SlotDate, payload.SlotTime); } catch (e) { Logger.log('Counsellor e-mail failed: ' + e); }
-      try { sendStudentBooking_(cand, info.counsellor, test, payload.SlotDate, payload.SlotTime); } catch (e2) { Logger.log('Student e-mail failed: ' + e2); }
+      try { notifyCounsellorBooking_(cand, info.all, test, payload.SlotDate, payload.SlotTime); } catch (e) { Logger.log('Counsellor e-mail failed: ' + e); }
+      try { sendStudentBooking_(cand, info.all, test, payload.SlotDate, payload.SlotTime); } catch (e2) { Logger.log('Student e-mail failed: ' + e2); }
     }
     return { SlotDate: payload.SlotDate, SlotTime: payload.SlotTime, CounsellorName: cand.CounsellorName };
   }
@@ -4030,7 +4398,7 @@ function notifyCounsellorBooking_(cand, counsellor, test, date, time) {
   var score = test ? test.Percentage + ' / 100 (' + test.Correct + ' of ' + test.TotalQuestions + ' correct)' : 'Not taken';
   var html = emailLayout_(
     'Candidate waiting for counselling',
-    (counsellor && counsellor.Name ? 'Dear ' + htmlEscape_(counsellor.Name) + ',<br><br>' : '') +
+    counsellorGreeting_(counsellor) + '<br><br>' +
       '<b>' + htmlEscape_(cand.Name) + '</b> has completed the registration and the free employability test and has booked a counselling slot. ' +
       'Please take the counselling session and finalise the admission.',
     [

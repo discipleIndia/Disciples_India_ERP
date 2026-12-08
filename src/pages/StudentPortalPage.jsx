@@ -50,6 +50,13 @@ export function StudentPortalPage() {
   const [testResult, setTestResult] = useState(saved?.testResult || null);
   const [submitting, setSubmitting] = useState(false);
   const [addProgramOpen, setAddProgramOpen] = useState(false);
+  const [regStatus, setRegStatus] = useState({ open: true, message: '' });
+  useEffect(() => {
+    if (step !== 1) return;
+    callApi('getRegistrationStatus')
+      .then((s) => s && setRegStatus(s))
+      .catch(() => {}); // if the check fails the server still enforces the daily limit on submit
+  }, [step]);
 
   const registeredRef = useRef(saved?.candidate || null);
   const photoDoneRef = useRef(Boolean(saved?.photoDone));
@@ -90,7 +97,7 @@ export function StudentPortalPage() {
     setStep(1);
   };
 
-  const onRegister = async (values, photoFile, { selectedProgram, slot }) => {
+  const onRegister = async (values, photoFile, { selectedProgram, slot, counsellorId }) => {
     setSubmitting(true);
     try {
       let candidate = registeredRef.current;
@@ -124,6 +131,7 @@ export function StudentPortalPage() {
         candidate = await callApi('studentRegisterEnquiry', {
           ...coreValues,
           ProgramCode: values.ProgramCode,
+          CounselledBy: counsellorId || '',
           Qualification: finalQual || '',
           Stream: finalStream || '',
           College: finalCollege || '',
@@ -201,7 +209,7 @@ export function StudentPortalPage() {
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-slate-50 to-slate-100/70">
       <PortalHeader
         notice="Admissions open · Free Employability Test & Career Counselling"
-        tagline="Student Registration & Free Employability Test"
+        tagline="Candidate Registration & Free Employability Test"
         to={user ? '/dashboard' : '/login'}
         label={user ? 'Go to ERP Dashboard' : 'Staff / Admin Login'}
         shortLabel={user ? 'ERP' : 'Staff'}
@@ -228,7 +236,13 @@ export function StudentPortalPage() {
         </ol>
 
         {/* STEP 1 */}
-        {step === 1 && (
+        {step === 1 && !regStatus.open && (
+          <div className="mx-auto mt-6 max-w-xl rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center text-sm text-amber-900">
+            <div className="mb-2 text-lg font-bold">Registrations are full for today</div>
+            <p>{regStatus.message}</p>
+          </div>
+        )}
+        {step === 1 && regStatus.open && (
           <RegistrationForm
             key={formKey}
             config={cfg.config}
@@ -317,7 +331,7 @@ export function StudentPortalPage() {
                 Print / Save Acknowledgement
               </button>
               <button type="button" onClick={resetForNewRegistration} className="rounded-lg bg-navy-700 px-4 py-2 text-xs font-semibold text-white hover:bg-navy-800">
-                Register Another Student
+                Register Another Candidate
               </button>
             </div>
           </div>

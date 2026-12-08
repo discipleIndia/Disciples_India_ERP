@@ -22,6 +22,7 @@ const OffersPage = page(() => import('./pages/OffersPage'), 'OffersPage');
 const PaymentsPage = page(() => import('./pages/PaymentsPage'), 'PaymentsPage');
 const JoiningPage = page(() => import('./pages/JoiningPage'), 'JoiningPage');
 const TrainingPage = page(() => import('./pages/TrainingPage'), 'TrainingPage');
+const ResultsPage = page(() => import('./pages/ResultsPage'), 'ResultsPage');
 const ReportsPage = page(() => import('./pages/ReportsPage'), 'ReportsPage');
 const SettingsPage = page(() => import('./pages/SettingsPage'), 'SettingsPage');
 const FormBuilderPage = page(() => import('./pages/FormBuilderPage'), 'FormBuilderPage');
@@ -69,6 +70,7 @@ export default function App() {
             <Route path="/programs" element={<ProtectedRoute moduleKey="programs"><ProgramsPage /></ProtectedRoute>} />
             <Route path="/form-builder" element={<ProtectedRoute moduleKey="formBuilder"><FormBuilderPage /></ProtectedRoute>} />
             <Route path="/employees" element={<ProtectedRoute moduleKey="employees"><EmployeesPage /></ProtectedRoute>} />
+            <Route path="/results" element={<ProtectedRoute moduleKey="candidates"><ResultsPage /></ProtectedRoute>} />
             <Route path="/reports" element={<ProtectedRoute moduleKey="reports"><ReportsPage /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute moduleKey="settings"><SettingsPage /></ProtectedRoute>} />
           </Route>

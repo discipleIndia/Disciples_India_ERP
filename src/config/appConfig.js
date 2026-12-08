@@ -22,7 +22,7 @@ export const appConfig = {
   LOGO_WORDMARK: wordmarkLogo,
   WEBSITE: 'https://www.disciplesindia.com',
   WEBSITE_LABEL: 'www.disciplesindia.com',
-  PHONES: ['9986299159', '9964902444', '9964903444'],
+  PHONES: ['9986299159', '9964901444'],
   ADDRESS: "#3444, 'Karma Koushalya Bhavan', Service Road, Opp. Attiguppe Metro Station, 2nd Stage Vijaynagar, Bengaluru - 560040.",
   EMAIL: 'admissions@disciplesindia.com',
   ADMIN_EMAIL: 'admin@disciplesindia.com',

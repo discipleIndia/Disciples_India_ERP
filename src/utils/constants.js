@@ -331,9 +331,15 @@ export function getDefaultModulesForRole(role) {
 
 export function hasPermission(role, moduleKey, action = 'V', allowedModules = null) {
   if (!role || !ROLE_PERMISSIONS[role]) return false;
-  // Delete ('D') is strictly Super Admin ONLY
+  // Delete ('D'): Super Admin everywhere; counsellor / staff only in the record tabs they were given
+  // (every delete is copied to the "DeletedRecords" sheet first, so nothing is lost)
   if (action === 'D') {
-    return role === ROLES.SUPER_ADMIN;
+    if (role === ROLES.SUPER_ADMIN) return true;
+    if (!['candidates', 'questions'].includes(moduleKey)) return false;
+    if (Array.isArray(allowedModules) && allowedModules.length > 0) {
+      return allowedModules.includes('*') || allowedModules.includes(moduleKey);
+    }
+    return (ROLE_PERMISSIONS[role]?.[moduleKey] || []).length > 0;
   }
   if (role === ROLES.SUPER_ADMIN) {
     return (ROLE_PERMISSIONS[ROLES.SUPER_ADMIN][moduleKey] || []).includes(action);

@@ -5,7 +5,7 @@ import { ArrowRight, CalendarCheck, Mail, Phone, UserCheck, Utensils } from 'luc
 import toast from 'react-hot-toast';
 import { zodResolver } from '../../utils/zodResolver';
 import { HIGHEST_QUALIFICATIONS } from '../../config/seedData';
-import { sanitizeDigits, toLocalDateString } from '../../utils/helpers';
+import { sanitizeDigits } from '../../utils/helpers';
 import { PhotoCapture } from './PhotoCapture';
 import { SlotPicker } from './SlotBooking';
 import { slotRangeLabel } from '../../utils/slots';
@@ -35,6 +35,46 @@ const TYPE_RULES = {
 };
 
 const DIGIT_TYPES = { mobile: 10, whatsapp: 10, phoneOpt: 10, phone: 10, aadhaar: 12 };
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** Day / Month / Year dropdowns: far quicker on a phone than scrolling a calendar back through the years. */
+function DobPicker({ value, onChange, maxYear, className }) {
+  const [y = '', m = '', d = ''] = String(value || '').split('-');
+  const years = [];
+  for (let yr = maxYear; yr >= 1965; yr--) years.push(yr);
+  const daysIn = y && m ? new Date(Number(y), Number(m), 0).getDate() : 31;
+  const update = (ny, nm, nd) => {
+    if (!ny || !nm || !nd) {
+      onChange(ny || nm || nd ? `${ny}-${nm}-${nd}` : '');
+      return;
+    }
+    const day = Math.min(Number(nd), new Date(Number(ny), Number(nm), 0).getDate());
+    onChange(`${ny}-${nm}-${String(day).padStart(2, '0')}`);
+  };
+  return (
+    <div className="grid grid-cols-[1fr_1.6fr_1.2fr] gap-2">
+      <select aria-label="Day" value={d} onChange={(e) => update(y, m, e.target.value)} className={className}>
+        <option value="">Day</option>
+        {Array.from({ length: daysIn }, (_, i) => String(i + 1).padStart(2, '0')).map((x) => (
+          <option key={x} value={x}>{Number(x)}</option>
+        ))}
+      </select>
+      <select aria-label="Month" value={m} onChange={(e) => update(y, e.target.value, d)} className={className}>
+        <option value="">Month</option>
+        {MONTHS.map((n, i) => (
+          <option key={n} value={String(i + 1).padStart(2, '0')}>{n}</option>
+        ))}
+      </select>
+      <select aria-label="Year" value={y} onChange={(e) => update(e.target.value, m, d)} className={className}>
+        <option value="">Year</option>
+        {years.map((yr) => (
+          <option key={yr} value={yr}>{yr}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
 
 export function buildStudentSchema(fields, programs, domainsForDashboard) {
   const shape = {};
@@ -152,6 +192,7 @@ export function RegistrationForm({
   const qual = f.watch('Qualification');
   const stream = f.watch('Stream');
   const college = f.watch('College');
+  const dobVal = f.watch('DOB');
   const domainVal = f.watch('Domain');
 
   useEffect(() => {
@@ -159,9 +200,23 @@ export function RegistrationForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sameAsMobile, mobile]);
 
+  // Counsellors of the chosen course: one -> picked automatically; several -> the candidate chooses one
+  const counsellorList = useMemo(() => {
+    if (!selectedProgram) return [];
+    if (selectedProgram.Counsellors && selectedProgram.Counsellors.length) return selectedProgram.Counsellors;
+    return selectedProgram.CounsellorName
+      ? [{ EmployeeID: selectedProgram.CounsellorID || '', Name: selectedProgram.CounsellorName, Phone: selectedProgram.CounsellorPhone, Email: selectedProgram.CounsellorEmail }]
+      : [];
+  }, [selectedProgram]);
+  const [counsellorId, setCounsellorId] = useState('');
+  useEffect(() => {
+    setCounsellorId(counsellorList.length === 1 ? counsellorList[0].EmployeeID || '' : '');
+  }, [counsellorList]);
+  const chosenCounsellor = counsellorList.find((c) => c.EmployeeID === counsellorId) || null;
+
   useEffect(() => {
     setSlot({ date: '', time: '' });
-  }, [selectedProgramCode]);
+  }, [selectedProgramCode, counsellorId]);
 
   // Reset domain choices when the dashboard changes
   useEffect(() => {
@@ -172,7 +227,6 @@ export function RegistrationForm({
 
   const errs = f.formState.errors;
   const now = new Date();
-  const maxDobDate = toLocalDateString(new Date(now.getFullYear() - 16, now.getMonth(), now.getDate()));
 
   const grouped = useMemo(() => {
     const byDash = {};
@@ -194,13 +248,18 @@ export function RegistrationForm({
         document.getElementById('photo-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
+      if (counsellorList.length > 1 && !counsellorId) {
+        toast.error('Please select your counsellor.');
+        document.getElementById('counsellor-select')?.focus();
+        return;
+      }
       if (!slot.time) {
         toast.error('Please choose your counselling date and time slot.');
         document.getElementById('slot-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
       setPhotoError('');
-      await onSubmit(values, photoFile, { selectedProgram, dashboard, slot });
+      await onSubmit(values, photoFile, { selectedProgram, dashboard, slot, counsellorId });
     },
     (invalid) => {
       toast.error('Please correct the highlighted fields.');
@@ -289,7 +348,14 @@ export function RegistrationForm({
       case 'textarea':
         return <textarea rows={2} {...f.register(fld.key)} {...common} />;
       case 'dob':
-        return <input type="date" min="1965-01-01" max={maxDobDate} {...f.register(fld.key)} {...common} />;
+        return (
+          <DobPicker
+            value={dobVal}
+            maxYear={now.getFullYear() - 16}
+            onChange={(v) => f.setValue(fld.key, v, { shouldValidate: true, shouldDirty: true })}
+            className={common.className}
+          />
+        );
       case 'date':
         return <input type="date" {...f.register(fld.key)} {...common} />;
       case 'number':
@@ -382,28 +448,42 @@ export function RegistrationForm({
             <input readOnly tabIndex={-1} value={selectedProgram?.ProgramCode || ''} placeholder="Select a course first" className={`${ro} font-mono font-bold text-navy-800`} />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">Counsellor <span className="font-normal text-slate-400">(auto)</span></label>
-            <div className="relative">
-              <UserCheck className={`pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 ${selectedProgram ? 'text-emerald-600' : 'text-slate-300'}`} />
-              <input readOnly tabIndex={-1} value={selectedProgram ? selectedProgram.CounsellorName || 'Will be assigned by admin' : ''} placeholder="Select a course first" className={`${ro} pl-9`} />
-            </div>
+            <label htmlFor="counsellor-select" className="mb-1 block text-xs font-medium text-slate-700">
+              Counsellor {counsellorList.length > 1 ? <span className="text-rose-600">*</span> : <span className="font-normal text-slate-400">(auto)</span>}
+            </label>
+            {counsellorList.length > 1 ? (
+              <select id="counsellor-select" value={counsellorId} onChange={(e) => setCounsellorId(e.target.value)} className={inputCls(null)}>
+                <option value="">Select your counsellor…</option>
+                {counsellorList.map((c) => (
+                  <option key={c.EmployeeID} value={c.EmployeeID}>{c.Name}</option>
+                ))}
+              </select>
+            ) : (
+              <div className="relative">
+                <UserCheck className={`pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 ${selectedProgram ? 'text-emerald-600' : 'text-slate-300'}`} />
+                <input readOnly tabIndex={-1} value={selectedProgram ? (counsellorList[0]?.Name || 'Will be assigned by admin') : ''} placeholder="Select a course first" className={`${ro} pl-9`} />
+              </div>
+            )}
           </div>
         </div>
-        {selectedProgram?.CounsellorName && (selectedProgram.CounsellorPhone || selectedProgram.CounsellorEmail) && (
-          <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-            <span className="font-semibold">Contact your counsellor:</span>
-            {selectedProgram.CounsellorPhone && (
-              <a href={`tel:${selectedProgram.CounsellorPhone}`} className="inline-flex items-center gap-1 font-semibold hover:underline">
-                <Phone className="h-3.5 w-3.5" /> {selectedProgram.CounsellorPhone}
-              </a>
-            )}
-            {selectedProgram.CounsellorEmail && (
-              <a href={`mailto:${selectedProgram.CounsellorEmail}`} className="inline-flex items-center gap-1 font-semibold hover:underline">
-                <Mail className="h-3.5 w-3.5" /> {selectedProgram.CounsellorEmail}
-              </a>
-            )}
-          </div>
-        )}
+        {(chosenCounsellor || (counsellorList.length === 1 && counsellorList[0])) && (() => {
+          const c = chosenCounsellor || counsellorList[0];
+          return (
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+              <span className="font-semibold">Your counsellor: {c.Name}</span>
+              {c.Phone && (
+                <a href={`tel:${c.Phone}`} className="inline-flex items-center gap-1 font-semibold hover:underline">
+                  <Phone className="h-3.5 w-3.5" /> {c.Phone}
+                </a>
+              )}
+              {c.Email && (
+                <a href={`mailto:${c.Email}`} className="inline-flex items-center gap-1 font-semibold hover:underline">
+                  <Mail className="h-3.5 w-3.5" /> {c.Email}
+                </a>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {selectedProgram && String(selectedProgram.IsOther) === 'true' && (
@@ -433,7 +513,7 @@ export function RegistrationForm({
   return (
     <form onSubmit={submit} noValidate className="space-y-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-8">
       <div className="border-b border-slate-100 pb-4">
-        <h1 className="text-xl font-bold text-navy-900">Student Registration &amp; Enquiry Form</h1>
+        <h1 className="text-xl font-bold text-navy-900">Candidate Registration &amp; Enquiry Form</h1>
         <p className="mt-1 text-xs text-slate-600">
           Select your program, fill in your details and take the free Employability Test. Enquiry date: {now.toLocaleDateString('en-IN')}
         </p>
@@ -505,12 +585,12 @@ export function RegistrationForm({
         <div className="mt-3">
           {selectedProgram ? (
             <>
-              <SlotPicker params={{ ProgramCode: selectedProgram.ProgramCode }} value={slot} onChange={setSlot} />
+              <SlotPicker params={{ ProgramCode: selectedProgram.ProgramCode, CounsellorID: counsellorId }} value={slot} onChange={setSlot} />
               <p className="mt-3 text-[11px] text-slate-600">
                 {slot.time ? (
                   <>
                     Selected: <strong>{new Date(`${slot.date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</strong> at <strong>{slotRangeLabel(slot.time)}</strong>
-                    {selectedProgram.CounsellorName && <> with <strong>{selectedProgram.CounsellorName}</strong></>}
+                    {(chosenCounsellor || counsellorList[0]) && <> with <strong>{(chosenCounsellor || counsellorList[0]).Name}</strong></>}
                   </>
                 ) : (
                   'Pick a date and a time.'

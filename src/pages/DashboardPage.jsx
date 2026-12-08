@@ -75,7 +75,7 @@ export function DashboardPage() {
         subtitle={
           previewMode
             ? 'Showing live computations from in-memory Preview Mode dataset'
-            : 'All KPIs & charts computed live from Google Sheets'
+            : 'Live figures for your dashboard'
         }
         actions={
           <>

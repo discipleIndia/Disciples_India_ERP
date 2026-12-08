@@ -53,7 +53,7 @@ export function ProfileModal({ open, onClose }) {
         <div>
           <label className="mb-1 block font-medium text-slate-700">Mobile number</label>
           <input type="tel" required maxLength={10} value={form.Phone} onChange={(e) => setForm((f) => ({ ...f, Phone: e.target.value.replace(/\D/g, '') }))} className={input} />
-          <p className="mt-1 text-[11px] text-slate-500">Students see your name and mobile number in their emails.</p>
+          <p className="mt-1 text-[11px] text-slate-500">Candidates see your name and mobile number in their emails.</p>
         </div>
         <div>
           <label className="mb-1 block font-medium text-slate-700">Login e-mail</label>
