@@ -1,0 +1,1 @@
+import{M as e}from"./index-D6k6YgC5.js";const o={getAll:(r={})=>e("getTraining",r),saveRecord:r=>e("saveTrainingRecord",r),saveMonthlyProgress:r=>e("saveTrainingProgress",r),confirmCompletion:r=>e("confirmCompletion",r)};export{o as t};
